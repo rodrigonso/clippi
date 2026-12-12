@@ -1883,13 +1883,8 @@ void TestAuthAndModelCommands() {
   char settingsPath[128];
   snprintf(authPath, sizeof(authPath), "%s/auth.json", dir);
   snprintf(settingsPath, sizeof(settingsPath), "%s/settings.json", dir);
-  remove(authPath);
-  remove(settingsPath);
-#if defined(_WIN32)
-  _mkdir(dir);
-#else
-  mkdir(dir, 0700);
-#endif
+  Fs_RemoveTree(&arena, SV(dir));
+  CHECK(Fs_MkdirP(&arena, SV(dir)));
 
   Catalog catalog = {};
   catalog.Mem = &arena;
@@ -2096,13 +2091,7 @@ void TestAuthAndModelCommands() {
   InteractiveRuntime_Release(&rt);
   CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
   sessions.Close(sessions.Ctx);
-  remove(authPath);
-  remove(settingsPath);
-#if defined(_WIN32)
-  _rmdir(dir);
-#else
-  rmdir(dir);
-#endif
+  Fs_RemoveTree(&arena, SV(dir));
   ArenaRelease(&fixture);
   ArenaRelease(&tuiArena);
   ArenaRelease(&arena);
