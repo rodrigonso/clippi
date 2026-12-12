@@ -38,15 +38,14 @@ bool RuntimeCheckAuth(InteractiveRuntime* rt, const AppCommandUx* ux,
 AppCommandHandlerResult RuntimeEnterApiKey(InteractiveRuntime* rt,
                                            StrView credentialId, StrView title,
                                            StrView category,
-                                           const AppCommandUx* ux);
+                                           const AppCommandUx* ux,
+                                           bool* outBack = nullptr);
 
 bool ActivateRuntimeSelection(InteractiveRuntime* rt,
                               const ProviderEntry* providerInfo,
                               const Model& model,
                               ModelRequestProfile preference,
-                              const AppCommandUx* ux,
-                              bool* persisted = nullptr);
-StrView SelectionMessage(InteractiveRuntime* rt, const char* prefix);
+                              const AppCommandUx* ux);
 
 AppCommandHandlerResult HandleModelCommand(void* user, const AppCommandUx* ux);
 AppCommandHandlerResult HandleAuthCommand(void* user, const AppCommandUx* ux);

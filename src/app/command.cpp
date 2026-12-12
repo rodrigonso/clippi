@@ -44,11 +44,12 @@ const AppSubcommandSpec kNameSubcommands[] = {
 
 const AppCommandSpec kCommands[] = {
     {AppCommandKind::Auth, SVL("auth"), {},
-     SVL("Sign in to a provider and choose a model"), SVL("Usage: /auth"),
+     SVL("Manage provider credentials (sign in or sign out)"),
+     SVL("Usage: /auth"),
      AppCommandArgumentPolicy::None, AppCommandConcurrency::IdleOnly,
      NO_SUBCMDS, false, false},
     {AppCommandKind::Model, SVL("model"), {},
-     SVL("Change the active model, effort, and context"), SVL("Usage: /model"),
+     SVL("Switch provider, model, effort, and context"), SVL("Usage: /model"),
      AppCommandArgumentPolicy::None, AppCommandConcurrency::IdleOnly,
      NO_SUBCMDS, false, false},
     {AppCommandKind::Clear, SVL("clear"), {}, SVL("Start a new session"),

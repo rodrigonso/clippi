@@ -382,7 +382,7 @@ WireRequest Responses_BuildRequest(Arena* arena, const Model* model,
   bool openrouter = IsOpenRouterEndpoint(model->Provider, baseUrl);
 
   if (codex && (!auth || !auth->AccountId.Length)) {
-    req.Error = SVL("ChatGPT account ID is missing; sign in again with /login");
+    req.Error = SVL("ChatGPT account ID is missing; sign in again with /auth");
     return req;
   }
 
@@ -526,7 +526,7 @@ WireModelsRequest Responses_BuildModelsRequest(Arena* arena,
   WireModelsRequest req = {};
   bool codex = IsCodexEndpoint(providerId, baseUrl);
   if (codex && (!auth || !auth->AccountId.Length)) {
-    req.Error = SVL("ChatGPT account ID is missing; sign in again with /login");
+    req.Error = SVL("ChatGPT account ID is missing; sign in again with /auth");
     return req;
   }
   req.Supported = true;

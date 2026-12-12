@@ -1865,6 +1865,249 @@ void TestCliOverridesAndPromptInput() {
   ArenaRelease(&arena);
 }
 
+bool ChooseModalOption(Tui* tui, StrView title, u32 index) {
+  if (!WaitSettingsModal(tui, TuiModalKind::Select, title)) return false;
+  FeedSettings(tui, "\x1b[H");
+  for (u32 i = 0; i < index; i++) FeedSettings(tui, "\x1b[B");
+  FeedSettings(tui, "\r");
+  return true;
+}
+
+void TestAuthAndModelCommands() {
+  Arena arena = ArenaCreate();
+  Arena tuiArena = ArenaCreate();
+  Arena fixture = ArenaCreate();
+
+  const char* dir = "clippi_auth_model_flow_test";
+  char authPath[128];
+  char settingsPath[128];
+  snprintf(authPath, sizeof(authPath), "%s/auth.json", dir);
+  snprintf(settingsPath, sizeof(settingsPath), "%s/settings.json", dir);
+  remove(authPath);
+  remove(settingsPath);
+#if defined(_WIN32)
+  _mkdir(dir);
+#else
+  mkdir(dir, 0700);
+#endif
+
+  Catalog catalog = {};
+  catalog.Mem = &arena;
+  catalog.Providers = Array_Make<ProviderEntry>(&arena, 4);
+
+  auto addProvider = [&](StrView id, StrView name, ProviderAuthKind authKind,
+                         bool local, StrView m0, StrView m1 = {}) {
+    ProviderEntry p = {};
+    p.Id = id;
+    p.Name = name;
+    p.Api = WireApi::None;
+    p.AuthKind = authKind;
+    p.Local = local;
+    p.DefaultModel = m0;
+    p.Models = Array_Make<Model>(&arena, 2);
+    Model first = {};
+    first.Id = m0;
+    first.Name = m0;
+    first.Provider = id;
+    first.Api = WireApi::None;
+    Array_Push(&p.Models, first);
+    if (m1.Length) {
+      Model second = {};
+      second.Id = m1;
+      second.Name = m1;
+      second.Provider = id;
+      second.Api = WireApi::None;
+      Array_Push(&p.Models, second);
+    }
+    Array_Push(&catalog.Providers, p);
+  };
+
+  addProvider(SVL("prov-a"), SVL("Provider A"), ProviderAuthKind::ApiKey, false,
+              SVL("model-a1"));
+  addProvider(SVL("prov-b"), SVL("Provider B"), ProviderAuthKind::ApiKey, false,
+              SVL("model-b1"), SVL("model-b2"));
+  addProvider(SVL("prov-local"), SVL("Local"), ProviderAuthKind::None, true,
+              SVL("local-1"));
+
+  Credential credA = {};
+  credA.Kind = CredentialKind::ApiKey;
+  credA.ApiKey = SVL("sk-prov-a-initial");
+  CHECK(AuthStore_WriteProvider(&fixture, SV(authPath), SVL("prov-a"), &credA));
+
+  MemoryRepository memory = {};
+  MemoryRepository_Init(&memory);
+  SessionRepository sessions = MemoryRepository_AsRepository(&memory);
+  SessionCreateOptions create = {};
+  create.ProjectKey = SVL("auth-model-flow-test");
+  create.WorkingDirectory = SVL("C:\\synthetic");
+  SessionLog log = {};
+  SessionInfo info = {};
+  CHECK(SessionResult_IsOk(
+      sessions.Create(sessions.Ctx, &arena, &create, &log, &info)));
+
+  const ProviderEntry* provA = &catalog.Providers.Data[0];
+  const ProviderEntry* provB = &catalog.Providers.Data[1];
+  const ProviderEntry* provLocal = &catalog.Providers.Data[2];
+
+  AppAuth appAuth = {};
+  appAuth.Mem = &arena;
+  appAuth.Path = SV(authPath);
+  appAuth.ModelCatalog = &catalog;
+
+  AgentHarnessConfig config = {};
+  config.ModelInfo = provA->Models.Data[0];
+  config.ProviderImpl = TestChatProvider(&arena, provA);
+  config.AuthUser = &appAuth;
+  config.ResolveAuth = AppResolveAuth;
+  AgentHarness harness = {};
+  CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
+
+  Tui* tui = ArenaPushStruct(&tuiArena, Tui);
+  TuiOpts options = {};
+  options.ModelName = provA->Models.Data[0].Id;
+  Tui_InitModel(tui, &tuiArena, options);
+
+  InteractiveRuntime rt = {};
+  InteractiveRuntime_Init(&rt, &arena);
+  rt.AuthPath = SV(authPath);
+  rt.SettingsPath = SV(settingsPath);
+  rt.ModelCatalog = &catalog;
+  rt.ProviderInfo = provA;
+  rt.CurrentModel = provA->Models.Data[0];
+  rt.Harness = &harness;
+  rt.Sessions = &sessions;
+  rt.TuiView = tui;
+  rt.Auth = &appAuth;
+
+  RuntimeCommandCapture capture = {};
+  AppCommandUx ux = {&capture, CaptureRuntimeNotice, CaptureRuntimeError};
+  SecretCommandRun run = {&rt, ux, {}, {}, false};
+  Thread worker = {};
+
+  run.Command = SVL("/model");
+  CHECK(Thread_Start(&worker, RunSecretCommand, &run));
+  bool ok = ChooseModalOption(tui, SVL("Choose a model provider"), 1) &&
+            WaitSettingsModal(tui, TuiModalKind::Text, SVL("Sign in to Provider B"),
+                              TextInputMode::Secret);
+  if (ok) {
+    FeedSettings(tui, "\x7f");
+    ok = WaitSettingsModal(tui, TuiModalKind::Select, SVL("Choose a model provider"));
+  }
+  if (ok) {
+    FeedSettings(tui, "\x1b");
+    Thread_Join(&worker);
+  } else {
+    StopSettingsWorker(tui, &worker);
+  }
+  Credential checkCred = {};
+  CHECK_ALL(rt.ProviderInfo == provA,
+            StrView_EqCStr(rt.CurrentModel.Id, "model-a1"),
+            !AuthStore_ReadProvider(&fixture, SV(authPath), SVL("prov-b"), &checkCred));
+
+  capture = {};
+  run.Command = SVL("/model");
+  CHECK(Thread_Start(&worker, RunSecretCommand, &run));
+  ok = ChooseModalOption(tui, SVL("Choose a model provider"), 1) &&
+       WaitSettingsModal(tui, TuiModalKind::Text, SVL("Sign in to Provider B"),
+                         TextInputMode::Secret);
+  if (ok) {
+    FeedSettings(tui, "sk-prov-b-secret\r");
+    ok = ChooseModalOption(tui, SVL("Choose Provider B model"), 1);
+  }
+  if (ok) {
+    Thread_Join(&worker);
+  } else {
+    StopSettingsWorker(tui, &worker);
+  }
+  CHECK(AuthStore_ReadProvider(&fixture, SV(authPath), SVL("prov-b"), &checkCred));
+  CHECK_ALL(capture.Errors == 0,
+            rt.ProviderInfo == provB,
+            StrView_EqCStr(rt.CurrentModel.Id, "model-b2"),
+            StrView_Contains(capture.LastNotice, "Using Provider B model 'model-b2'."),
+            StrView_EqCStr(checkCred.ApiKey, "sk-prov-b-secret"));
+  AppSettings saved = {};
+  CHECK(AppSettings_Load(&fixture, SV(settingsPath), &saved) ==
+        AppSettingsLoadResult::Success);
+  CHECK_ALL(StrView_EqCStr(saved.Provider, "prov-b"),
+            StrView_EqCStr(saved.Model, "model-b2"));
+
+  capture = {};
+  run.Command = SVL("/auth");
+  CHECK(Thread_Start(&worker, RunSecretCommand, &run));
+  ok = ChooseModalOption(tui, SVL("Choose a provider to manage credentials"), 0) &&
+       ChooseModalOption(tui, SVL("Provider A credentials"), 1);
+  if (ok) {
+    Thread_Join(&worker);
+  } else {
+    StopSettingsWorker(tui, &worker);
+  }
+  CHECK_ALL(capture.Errors == 0,
+            StrView_EqCStr(capture.LastNotice, "Signed out of Provider A."),
+            !AuthStore_ReadProvider(&fixture, SV(authPath), SVL("prov-a"), &checkCred),
+            rt.ProviderInfo == provB,
+            StrView_EqCStr(rt.CurrentModel.Id, "model-b2"));
+
+  capture = {};
+  run.Command = SVL("/auth");
+  CHECK(Thread_Start(&worker, RunSecretCommand, &run));
+  ok = ChooseModalOption(tui, SVL("Choose a provider to manage credentials"), 0) &&
+       WaitSettingsModal(tui, TuiModalKind::Text, SVL("Sign in to Provider A"),
+                         TextInputMode::Secret);
+  if (ok) {
+    FeedSettings(tui, "sk-prov-a-updated\r");
+    Thread_Join(&worker);
+  } else {
+    StopSettingsWorker(tui, &worker);
+  }
+  CHECK(AuthStore_ReadProvider(&fixture, SV(authPath), SVL("prov-a"), &checkCred));
+  CHECK_ALL(capture.Errors == 0,
+            StrView_EqCStr(capture.LastNotice,
+                           "Signed in to Provider A. Run /model to switch to it."),
+            StrView_EqCStr(checkCred.ApiKey, "sk-prov-a-updated"),
+            rt.ProviderInfo == provB,
+            StrView_EqCStr(rt.CurrentModel.Id, "model-b2"));
+
+  capture = {};
+  run.Command = SVL("/model");
+  CHECK(Thread_Start(&worker, RunSecretCommand, &run));
+  ok = ChooseModalOption(tui, SVL("Choose a model provider"), 2) &&
+       ChooseModalOption(tui, SVL("Choose Local model"), 0);
+  if (ok) {
+    Thread_Join(&worker);
+  } else {
+    StopSettingsWorker(tui, &worker);
+  }
+  CHECK_ALL(capture.Errors == 0, rt.ProviderInfo == provLocal,
+            StrView_EqCStr(rt.CurrentModel.Id, "local-1"));
+
+  capture = {};
+  run.Command = SVL("/auth");
+  CHECK(Thread_Start(&worker, RunSecretCommand, &run));
+  ok = ChooseModalOption(tui, SVL("Choose a provider to manage credentials"), 2);
+  if (ok) {
+    Thread_Join(&worker);
+  } else {
+    StopSettingsWorker(tui, &worker);
+  }
+  CHECK_ALL(capture.Errors == 0,
+            StrView_EqCStr(capture.LastNotice,
+                           "Local does not require authentication."));
+
+  InteractiveRuntime_Release(&rt);
+  CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
+  sessions.Close(sessions.Ctx);
+  remove(authPath);
+  remove(settingsPath);
+#if defined(_WIN32)
+  _rmdir(dir);
+#else
+  rmdir(dir);
+#endif
+  ArenaRelease(&fixture);
+  ArenaRelease(&tuiArena);
+  ArenaRelease(&arena);
+}
+
 }
 
 void TestApp() {
@@ -1883,6 +2126,7 @@ void TestApp() {
   TestEventPumpTranscriptLifecycle();
   TestJsonOutput();
   TestSecretSettingsCommands();
+  TestAuthAndModelCommands();
   TestRuntimeAskUserFreeText();
   TestPlainTextInputPrivacy();
   TestConfigPaths();

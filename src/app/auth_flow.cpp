@@ -1,6 +1,7 @@
 #include "app/auth_flow.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "app/settings.h"
@@ -69,17 +70,16 @@ void WarnUsingDefaults(StrView path, const ProviderEntry* defaults,
           defaults->DefaultModel.Data);
 }
 
-struct RuntimeProviderChoice {
-  RuntimeChoiceStatus Status;
-  const ProviderEntry* ProviderInfo;
-};
-
-RuntimeProviderChoice ChooseProvider(InteractiveRuntime* rt) {
+bool PickProvider(InteractiveRuntime* rt, StrView title,
+                  const ProviderEntry** outProvider,
+                  AppCommandHandlerResult* outResult) {
+  *outProvider = nullptr;
   Arena scratch = ArenaCreate((usize)8 << 20);
   u32 count = rt->ModelCatalog ? rt->ModelCatalog->Providers.Count : 0;
   if (!count) {
     ArenaRelease(&scratch);
-    return RuntimeProviderChoice{RuntimeChoiceStatus::Failed, nullptr};
+    *outResult = {AppCommandHandlerStatus::Failed, SVL("No providers are available.")};
+    return false;
   }
 
   const ProviderEntry** entries =
@@ -95,17 +95,76 @@ RuntimeProviderChoice ChooseProvider(InteractiveRuntime* rt) {
   }
 
   u32 selected = 0;
-  RuntimeInputResult result = RuntimeSelect(
-      rt, SVL("Choose a model provider"), options, count, &selected, initial);
+  RuntimeInputResult result =
+      RuntimeSelect(rt, title, options, count, &selected, initial);
   const ProviderEntry* entry =
       result == RuntimeInputResult::Confirmed ? entries[selected] : nullptr;
   ArenaRelease(&scratch);
-  return RuntimeProviderChoice{result == RuntimeInputResult::Confirmed
-                                   ? RuntimeChoiceStatus::Selected
-                               : result == RuntimeInputResult::Back
-                                   ? RuntimeChoiceStatus::Back
-                                   : RuntimeChoiceStatus::Cancelled,
-                               entry};
+  if (result == RuntimeInputResult::Confirmed && entry) {
+    *outProvider = entry;
+    return true;
+  }
+  *outResult = result == RuntimeInputResult::Back
+                   ? ReturnToCommandPalette(rt)
+                   : AppCommandHandlerResult{AppCommandHandlerStatus::Cancelled,
+                                             StrView{}};
+  return false;
+}
+
+bool ProviderIsKeyless(Arena* arena, const ProviderEntry* provider) {
+  if (!provider || provider->ApiKeyRef.Kind != KeyRefKind::None) return false;
+  if (provider->Local || provider->AuthKind == ProviderAuthKind::None)
+    return true;
+  return Catalog_IsLoopbackUrl(Catalog_ResolveBaseUrl(arena, provider));
+}
+
+StrView FindActiveProviderEnvVar(const ProviderEntry* provider) {
+  if (!provider) return {};
+  for (u32 i = 0; i < provider->EnvVarCount; i++) {
+    StrView name = provider->EnvVars[i];
+    if (!name.Length || name.Length >= 128) continue;
+    char buf[128];
+    memcpy(buf, name.Data, name.Length);
+    buf[name.Length] = '\0';
+    const char* val = getenv(buf);
+    if (val && *val) return name;
+  }
+  return {};
+}
+
+bool ResolveProviderAuth(InteractiveRuntime* rt, Arena* arena,
+                         const ProviderEntry* provider, const AppCommandUx* ux,
+                         ProviderAuth* outAuth, bool* outCancelled) {
+  *outAuth = {};
+  *outCancelled = false;
+  if (provider->AuthKind == ProviderAuthKind::None &&
+      provider->ApiKeyRef.Kind == KeyRefKind::None &&
+      provider->EnvVarCount == 0)
+    return true;
+  if (!rt->Auth) return ProviderIsKeyless(arena, provider);
+
+  StrView cached = {};
+  if (AuthTokenCache_Get(&rt->Auth->Cache, provider->Id, &cached) &&
+      (!rt->Auth->Cache.ExpiresAtMs ||
+       !Credential_NeedsRefresh(rt->Auth->Cache.ExpiresAtMs, NowMillis()))) {
+    return AppResolveAuth(rt->Auth, arena, provider->Id, nullptr, outAuth);
+  }
+
+  Arena opArena = ArenaCreate((usize)64 << 10);
+  StrBuf label = StrBuf_Make(&opArena, provider->Name.Length + 32);
+  StrBuf_AppendCStr(&label, "Checking ");
+  StrBuf_Append(&label, provider->Name);
+  StrBuf_AppendCStr(&label, " credentials");
+  volatile i32* abort = RuntimeBeginOperation(rt, ux, StrBuf_View(&label));
+  bool resolved = AppResolveAuth(rt->Auth, arena, provider->Id, abort, outAuth);
+  bool cancelled = RuntimeEndOperation(rt);
+  ArenaRelease(&opArena);
+
+  if (cancelled || (abort && Atomic_LoadI32(abort))) {
+    *outCancelled = true;
+    return false;
+  }
+  return resolved;
 }
 
 constexpr u32 OAUTH_DEVICE_WAIT_MS = 10 * 60 * 1000;
@@ -212,13 +271,13 @@ AppCommandHandlerResult RunChatGptDeviceCodeLogin(
 
 AppCommandHandlerResult RunProviderLogin(InteractiveRuntime* rt,
                                          const ProviderEntry* provider,
-                                         const AppCommandUx* ux) {
-  if (!provider) {
-    return {AppCommandHandlerStatus::Failed, SVL("No provider is selected.")};
-  }
-  if (provider->AuthKind == ProviderAuthKind::None) {
-    return {AppCommandHandlerStatus::Success,
-            SVL("This local provider does not require authentication.")};
+                                         const AppCommandUx* ux,
+                                         bool* outBack) {
+  if (outBack) *outBack = false;
+  if (provider->ApiKeyRef.Kind != KeyRefKind::None) {
+    return {AppCommandHandlerStatus::Failed,
+            AuthGuidance(&rt->CommandMem, provider,
+                         rt->TuiView || Term_IsInteractive())};
   }
   if (provider->AuthKind == ProviderAuthKind::OAuthChatGpt)
     return RunChatGptDeviceCodeLogin(rt, provider, ux);
@@ -228,7 +287,7 @@ AppCommandHandlerResult RunProviderLogin(InteractiveRuntime* rt,
   StrBuf_AppendCStr(&title, "Sign in to ");
   StrBuf_Append(&title, provider->Name);
   AppCommandHandlerResult entered = RuntimeEnterApiKey(
-      rt, provider->Id, StrBuf_View(&title), SVL("auth"), ux);
+      rt, provider->Id, StrBuf_View(&title), SVL("auth"), ux, outBack);
   ArenaRelease(&scratch);
   if (entered.Status == AppCommandHandlerStatus::Success)
     AppAuth_Invalidate(rt->Auth);
@@ -244,6 +303,7 @@ struct RuntimeModelChoice {
 
 RuntimeModelChoice ChooseModelForProvider(InteractiveRuntime* rt,
                                           const ProviderEntry* provider,
+                                          const ProviderAuth& auth,
                                           const AppCommandUx* ux) {
   if (!provider) {
     return RuntimeModelChoice{RuntimeChoiceStatus::Failed, Model{},
@@ -256,10 +316,6 @@ RuntimeModelChoice ChooseModelForProvider(InteractiveRuntime* rt,
   StrBuf_Append(&label, provider->Name);
   StrBuf_AppendCStr(&label, " models");
   volatile i32* abort = RuntimeBeginOperation(rt, ux, StrBuf_View(&label));
-
-  RuntimeSetOperationStatus(rt, ux, SVL("Resolving provider credentials."));
-  ProviderAuth auth = {};
-  AppResolveAuth(rt->Auth, &scratch, provider->Id, abort, &auth);
 
   ProviderModelList live = {};
   live.Status = ProviderModelListStatus::Unavailable;
@@ -476,8 +532,8 @@ RuntimeModelChoice ChooseModelForProvider(InteractiveRuntime* rt,
   return result;
 }
 
-bool PersistRuntimeSelection(InteractiveRuntime* rt, const AppCommandUx* ux) {
-  if (RuntimePersistSettings(rt)) return true;
+void PersistRuntimeSelection(InteractiveRuntime* rt, const AppCommandUx* ux) {
+  if (RuntimePersistSettings(rt)) return;
   Arena scratch = ArenaCreate((usize)8 << 20);
   StrBuf message = StrBuf_Make(&scratch, rt->SettingsPath.Length + 96);
   StrBuf_AppendCStr(
@@ -487,7 +543,33 @@ bool PersistRuntimeSelection(InteractiveRuntime* rt, const AppCommandUx* ux) {
   StrBuf_AppendChar(&message, '.');
   EmitCommandError(ux, StrBuf_View(&message));
   ArenaRelease(&scratch);
-  return false;
+}
+
+StrView FormatActiveModelMessage(InteractiveRuntime* rt) {
+  ModelRequestProfile profile = rt->Harness->Config.Stream.Profile;
+  StrBuf message = StrBuf_Make(&rt->CommandMem, rt->ProviderInfo->Name.Length +
+                                                    rt->CurrentModel.Id.Length +
+                                                    96);
+  StrBuf_AppendCStr(&message, "Using ");
+  StrBuf_Append(&message, rt->ProviderInfo->Name);
+  StrBuf_AppendCStr(&message, " model '");
+  StrBuf_Append(&message, rt->CurrentModel.Id);
+  StrBuf_AppendChar(&message, '\'');
+  if (profile.Effort != ModelEffort::None) {
+    StrBuf_AppendCStr(&message, " at ");
+    StrBuf_Append(&message, ModelEffort_Name(profile.Effort));
+    StrBuf_AppendCStr(&message, " effort");
+  }
+  if (profile.ContextWindow) {
+    char context[MODEL_CONTEXT_WINDOW_LABEL_CAPACITY];
+    u32 length =
+        ModelContextWindow_Format(context, sizeof(context), profile.ContextWindow);
+    StrBuf_AppendCStr(&message, " with ");
+    StrBuf_Append(&message, StrView{context, length});
+    StrBuf_AppendCStr(&message, " context");
+  }
+  StrBuf_AppendChar(&message, '.');
+  return StrBuf_View(&message);
 }
 
 void ApplySettingsProvidersJson(Catalog* catalog, StrView providersJson) {
@@ -716,7 +798,9 @@ RuntimeSelection LoadRuntimeSelection(Arena* arena, Catalog* catalog,
 AppCommandHandlerResult RuntimeEnterApiKey(InteractiveRuntime* rt,
                                            StrView credentialId, StrView title,
                                            StrView category,
-                                           const AppCommandUx* ux) {
+                                           const AppCommandUx* ux,
+                                           bool* outBack) {
+  if (outBack) *outBack = false;
   Arena scratch = ArenaCreate((usize)8 << 20);
   StrView entered = {};
   for (;;) {
@@ -724,6 +808,7 @@ AppCommandHandlerResult RuntimeEnterApiKey(InteractiveRuntime* rt,
         RuntimeReadText(rt, &scratch, title, SVL("API key"), StrView{},
                         &entered, category, TextInputMode::Secret);
     if (entry != RuntimeInputResult::Confirmed) {
+      if (outBack && entry == RuntimeInputResult::Back) *outBack = true;
       ArenaReleaseSecure(&scratch);
       return entry == RuntimeInputResult::Failed
                  ? AppCommandHandlerResult{AppCommandHandlerStatus::Failed,
@@ -746,7 +831,8 @@ AppCommandHandlerResult RuntimeEnterApiKey(InteractiveRuntime* rt,
   Credential credential = {};
   credential.Kind = CredentialKind::ApiKey;
   credential.ApiKey = entered;
-  bool saved = AuthStore_WriteProvider(&scratch, rt->AuthPath, credentialId, &credential);
+  bool saved =
+      AuthStore_WriteProvider(&scratch, rt->AuthPath, credentialId, &credential);
   if (saved) SecretRegistry_RegisterValue(entered);
   ArenaReleaseSecure(&scratch);
   return saved
@@ -780,7 +866,7 @@ bool ActivateRuntimeSelection(InteractiveRuntime* rt,
                               const ProviderEntry* providerInfo,
                               const Model& model,
                               ModelRequestProfile preference,
-                              const AppCommandUx* ux, bool* persisted) {
+                              const AppCommandUx* ux) {
   if (!rt->Harness || !providerInfo || !model.Id.Length ||
       !Model_MetadataIsValid(&model))
     return false;
@@ -812,133 +898,176 @@ bool ActivateRuntimeSelection(InteractiveRuntime* rt,
     AppAuth_Invalidate(rt->Auth);
   if (providerChanged) RuntimeRefreshPermissionReviewer(rt);
   if (rt->TuiView) Tui_SetModelProfile(rt->TuiView, model.Id, activeProfile);
-  bool saved = PersistRuntimeSelection(rt, ux);
-  if (persisted) *persisted = saved;
+  PersistRuntimeSelection(rt, ux);
   RuntimeCheckAuth(rt, ux, false);
   return true;
-}
-
-StrView SelectionMessage(InteractiveRuntime* rt, const char* prefix) {
-  ModelRequestProfile profile = rt->Harness->Config.Stream.Profile;
-  StrBuf message = StrBuf_Make(&rt->CommandMem, rt->ProviderInfo->Name.Length +
-                                                    rt->CurrentModel.Id.Length +
-                                                    96);
-  StrBuf_AppendCStr(&message, prefix);
-  StrBuf_Append(&message, rt->ProviderInfo->Name);
-  StrBuf_AppendCStr(&message, " model '");
-  StrBuf_Append(&message, rt->CurrentModel.Id);
-  StrBuf_AppendChar(&message, '\'');
-  if (profile.Effort != ModelEffort::None) {
-    StrBuf_AppendCStr(&message, " at ");
-    StrBuf_Append(&message, ModelEffort_Name(profile.Effort));
-    StrBuf_AppendCStr(&message, " effort");
-  }
-  if (profile.ContextWindow) {
-    char context[MODEL_CONTEXT_WINDOW_LABEL_CAPACITY];
-    u32 length =
-        ModelContextWindow_Format(context, sizeof(context), profile.ContextWindow);
-    StrBuf_AppendCStr(&message, " with ");
-    StrBuf_Append(&message, StrView{context, length});
-    StrBuf_AppendCStr(&message, " context");
-  }
-  StrBuf_AppendChar(&message, '.');
-  return StrBuf_View(&message);
 }
 
 AppCommandHandlerResult HandleModelCommand(void* user, const AppCommandUx* ux) {
   InteractiveRuntime* rt = (InteractiveRuntime*)user;
   for (;;) {
-    RuntimeProviderChoice provider = ChooseProvider(rt);
-    if (provider.Status == RuntimeChoiceStatus::Back)
-      return ReturnToCommandPalette(rt);
-    if (provider.Status == RuntimeChoiceStatus::Cancelled)
-      return {AppCommandHandlerStatus::Cancelled, StrView{}};
-    if (provider.Status == RuntimeChoiceStatus::Failed || !provider.ProviderInfo)
-      return {AppCommandHandlerStatus::Failed, SVL("No providers are available.")};
+    const ProviderEntry* p = nullptr;
+    AppCommandHandlerResult pickResult = {};
+    if (!PickProvider(rt, SVL("Choose a model provider"), &p, &pickResult))
+      return pickResult;
 
-    RuntimeModelChoice model =
-        ChooseModelForProvider(rt, provider.ProviderInfo, ux);
+    Arena authArena = ArenaCreate((usize)1 << 20);
+    ProviderAuth auth = {};
+    bool authCancelled = false;
+    bool hasAuth = ResolveProviderAuth(rt, &authArena, p, ux, &auth, &authCancelled);
+    if (!hasAuth && !authCancelled) {
+      bool back = false;
+      AppCommandHandlerResult login = RunProviderLogin(rt, p, ux, &back);
+      if (back) {
+        ArenaReleaseSecure(&authArena);
+        continue;
+      }
+      if (login.Status != AppCommandHandlerStatus::Success) {
+        ArenaReleaseSecure(&authArena);
+        return login;
+      }
+      ArenaResetSecure(&authArena);
+      hasAuth = ResolveProviderAuth(rt, &authArena, p, ux, &auth, &authCancelled);
+    }
+    if (authCancelled || !hasAuth) {
+      ArenaReleaseSecure(&authArena);
+      return authCancelled
+                 ? AppCommandHandlerResult{AppCommandHandlerStatus::Cancelled,
+                                           StrView{}}
+                 : AppCommandHandlerResult{
+                       AppCommandHandlerStatus::Failed,
+                       AuthGuidance(&rt->CommandMem, p,
+                                    rt->TuiView || Term_IsInteractive())};
+    }
+
+    RuntimeModelChoice model = ChooseModelForProvider(rt, p, auth, ux);
+    ArenaReleaseSecure(&authArena);
     if (model.Status == RuntimeChoiceStatus::Back) continue;
     if (model.Status == RuntimeChoiceStatus::Cancelled)
       return {AppCommandHandlerStatus::Cancelled, StrView{}};
     if (model.Status == RuntimeChoiceStatus::Failed)
       return {AppCommandHandlerStatus::Failed, model.Message};
-    if (!ActivateRuntimeSelection(rt, provider.ProviderInfo, model.Selected,
-                                  model.Profile, ux))
+    if (!ActivateRuntimeSelection(rt, p, model.Selected, model.Profile, ux))
       return {AppCommandHandlerStatus::Failed,
               SVL("The selected model could not be activated.")};
 
-    return {AppCommandHandlerStatus::Success, SelectionMessage(rt, "Using ")};
+    return {AppCommandHandlerStatus::Success, FormatActiveModelMessage(rt)};
   }
 }
 
 AppCommandHandlerResult HandleAuthCommand(void* user, const AppCommandUx* ux) {
   InteractiveRuntime* rt = (InteractiveRuntime*)user;
-  const ProviderEntry* authenticated = nullptr;
   for (;;) {
-    RuntimeProviderChoice provider = ChooseProvider(rt);
-    if (provider.Status == RuntimeChoiceStatus::Back)
-      return ReturnToCommandPalette(rt);
-    if (provider.Status == RuntimeChoiceStatus::Cancelled)
-      return {AppCommandHandlerStatus::Cancelled, StrView{}};
-    if (provider.Status == RuntimeChoiceStatus::Failed || !provider.ProviderInfo)
-      return {AppCommandHandlerStatus::Failed, SVL("No providers are available.")};
+    const ProviderEntry* p = nullptr;
+    AppCommandHandlerResult pickResult = {};
+    if (!PickProvider(rt, SVL("Choose a provider to manage credentials"), &p,
+                      &pickResult))
+      return pickResult;
 
-    if (authenticated != provider.ProviderInfo) {
-      AppCommandHandlerResult login =
-          RunProviderLogin(rt, provider.ProviderInfo, ux);
-      if (login.Status != AppCommandHandlerStatus::Success) return login;
-      authenticated = provider.ProviderInfo;
-    }
-
-    RuntimeModelChoice model =
-        ChooseModelForProvider(rt, provider.ProviderInfo, ux);
-    if (model.Status == RuntimeChoiceStatus::Back) continue;
-    if (model.Status != RuntimeChoiceStatus::Selected) {
-      if (model.Status == RuntimeChoiceStatus::Failed && model.Message.Length)
-        EmitCommandError(ux, model.Message);
-      Model fallback = {};
-      const ProviderEntry* resolvedProv = nullptr;
-      if (!Catalog_ResolveModel(rt->ModelCatalog, rt->Mem,
-                                provider.ProviderInfo->Id,
-                                provider.ProviderInfo->DefaultModel,
-                                &resolvedProv, &fallback)) {
-        fallback.Id =
-            StrView_Dup(rt->Mem, provider.ProviderInfo->DefaultModel);
-        fallback.Name = fallback.Id;
-        fallback.Provider = StrView_Dup(rt->Mem, provider.ProviderInfo->Id);
-        fallback.BaseUrl = Catalog_ResolveBaseUrl(rt->Mem, provider.ProviderInfo);
-        fallback.Api = provider.ProviderInfo->Api;
-      }
-      bool persisted = false;
-      if (!ActivateRuntimeSelection(rt, provider.ProviderInfo, fallback,
-                                    ModelRequestProfile{}, ux, &persisted))
+    Arena scratch = ArenaCreate((usize)1 << 20);
+    if (p->ApiKeyRef.Kind != KeyRefKind::None) {
+      ProviderAuth resolved = {};
+      bool hasRef = AppResolveAuth(rt->Auth, &scratch, p->Id, nullptr, &resolved);
+      ArenaReleaseSecure(&scratch);
+      if (!hasRef) {
         return {AppCommandHandlerStatus::Failed,
-                SVL("Signed in, but the provider could not be activated.")};
-
-      StrBuf notice = StrBuf_Make(&rt->CommandMem,
-                                  provider.ProviderInfo->Name.Length +
-                                      provider.ProviderInfo->DefaultModel.Length +
-                                      96);
-      StrBuf_AppendCStr(&notice,
-                        model.Status == RuntimeChoiceStatus::Cancelled
-                            ? "Model selection was cancelled; switched to "
-                            : "Model selection failed; switched to ");
-      StrBuf_Append(&notice, provider.ProviderInfo->Name);
-      StrBuf_AppendCStr(&notice, " default model '");
-      StrBuf_Append(&notice, provider.ProviderInfo->DefaultModel);
-      StrBuf_AppendCStr(&notice, persisted
-                                     ? "' and saved the provider selection."
-                                     : "' in memory; settings were not saved.");
-      EmitCommandNotice(ux, StrBuf_View(&notice));
-    } else if (!ActivateRuntimeSelection(rt, provider.ProviderInfo,
-                                         model.Selected, model.Profile, ux)) {
-      return {AppCommandHandlerStatus::Failed,
-              SVL("Signed in, but the selected model could not be activated.")};
+                AuthGuidance(&rt->CommandMem, p,
+                             rt->TuiView || Term_IsInteractive())};
+      }
+      StrBuf msg = StrBuf_Make(&rt->CommandMem,
+                               p->Name.Length + p->ApiKeyRef.Name.Length + 64);
+      StrBuf_Append(&msg, p->Name);
+      StrBuf_AppendCStr(&msg, p->ApiKeyRef.Kind == KeyRefKind::Env
+                                  ? " uses environment variable "
+                                  : " uses keychain entry '");
+      StrBuf_Append(&msg, p->ApiKeyRef.Name);
+      StrBuf_AppendCStr(&msg, p->ApiKeyRef.Kind == KeyRefKind::Env
+                                  ? " (configured)."
+                                  : "' (configured).");
+      return {AppCommandHandlerStatus::Success, StrBuf_View(&msg)};
     }
 
-    return {AppCommandHandlerStatus::Success,
-            SelectionMessage(rt, "Authenticated; using ")};
+    if (ProviderIsKeyless(&scratch, p)) {
+      ArenaReleaseSecure(&scratch);
+      StrBuf msg = StrBuf_Make(&rt->CommandMem, p->Name.Length + 40);
+      StrBuf_Append(&msg, p->Name);
+      StrBuf_AppendCStr(&msg, " does not require authentication.");
+      return {AppCommandHandlerStatus::Success, StrBuf_View(&msg)};
+    }
+
+    Credential existing = {};
+    bool hasStored =
+        AuthStore_ReadProvider(&scratch, rt->AuthPath, p->Id, &existing);
+    StrView activeEnv = FindActiveProviderEnvVar(p);
+
+    if (hasStored) {
+      StrView actions[2] = {
+          p->AuthKind == ProviderAuthKind::OAuthChatGpt
+              ? SVL("Re-authenticate with ChatGPT")
+              : SVL("Update API key"),
+          SVL("Sign out (remove stored credentials)"),
+      };
+      StrBuf title = StrBuf_Make(&scratch, p->Name.Length + 16);
+      StrBuf_Append(&title, p->Name);
+      StrBuf_AppendCStr(&title, " credentials");
+      u32 action = 0;
+      RuntimeInputResult choice = RuntimeSelect(
+          rt, StrBuf_View(&title), actions, 2, &action, 0, SVL("auth"));
+      if (choice != RuntimeInputResult::Confirmed) {
+        ArenaReleaseSecure(&scratch);
+        if (choice == RuntimeInputResult::Back) continue;
+        return {AppCommandHandlerStatus::Cancelled, StrView{}};
+      }
+      if (action == 1) {
+        bool removed = AuthStore_DeleteProvider(&scratch, rt->AuthPath, p->Id);
+        bool isActive =
+            rt->ProviderInfo && StrView_Eq(rt->ProviderInfo->Id, p->Id);
+        if (rt->Auth && StrView_Eq(rt->Auth->Cache.Provider, p->Id))
+          AppAuth_Invalidate(rt->Auth);
+        if (isActive && rt->Harness) rt->Harness->Config.Stream.Auth = {};
+        ArenaReleaseSecure(&scratch);
+        if (!removed) {
+          StrBuf err = StrBuf_Make(&rt->CommandMem, p->Name.Length + 48);
+          StrBuf_AppendCStr(&err, "Failed to remove credentials for ");
+          StrBuf_Append(&err, p->Name);
+          StrBuf_AppendChar(&err, '.');
+          return {AppCommandHandlerStatus::Failed, StrBuf_View(&err)};
+        }
+        StrBuf msg = StrBuf_Make(&rt->CommandMem,
+                                 p->Name.Length + activeEnv.Length + 64);
+        StrBuf_AppendCStr(&msg, "Signed out of ");
+        StrBuf_Append(&msg, p->Name);
+        if (activeEnv.Length) {
+          StrBuf_AppendCStr(&msg, " (still using ");
+          StrBuf_Append(&msg, activeEnv);
+          StrBuf_AppendChar(&msg, ')');
+        }
+        StrBuf_AppendChar(&msg, '.');
+        return {AppCommandHandlerStatus::Success, StrBuf_View(&msg)};
+      }
+    }
+
+    if (activeEnv.Length) {
+      StrBuf note = StrBuf_Make(&scratch, activeEnv.Length + 76);
+      StrBuf_Append(&note, activeEnv);
+      StrBuf_AppendCStr(
+          &note,
+          " is set in the environment and takes precedence over stored credentials.");
+      EmitCommandNotice(ux, StrBuf_View(&note));
+    }
+    ArenaReleaseSecure(&scratch);
+
+    bool back = false;
+    AppCommandHandlerResult login = RunProviderLogin(rt, p, ux, &back);
+    if (back) continue;
+    if (login.Status != AppCommandHandlerStatus::Success) return login;
+
+    bool isActive = rt->ProviderInfo && StrView_Eq(rt->ProviderInfo->Id, p->Id);
+    StrBuf msg = StrBuf_Make(&rt->CommandMem, p->Name.Length + 48);
+    StrBuf_AppendCStr(&msg, "Signed in to ");
+    StrBuf_Append(&msg, p->Name);
+    StrBuf_AppendCStr(&msg, isActive ? "." : ". Run /model to switch to it.");
+    return {AppCommandHandlerStatus::Success, StrBuf_View(&msg)};
   }
 }
 
