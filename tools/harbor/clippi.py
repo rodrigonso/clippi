@@ -188,7 +188,7 @@ class Clippi(BaseInstalledAgent):
         model_id = self._execution_model_name()
         access = self.model_connection
         provider_id = self._resolved_provider_id()
-        api_format = access.api_format or ModelApiFormat.OPENAI_CHAT_COMPLETIONS
+        api_format = access.model_api_format or ModelApiFormat.OPENAI_CHAT_COMPLETIONS
         wire_api = _API_FORMAT_TO_CLIPPI_WIRE.get(api_format)
         if not wire_api:
             raise ValueError(

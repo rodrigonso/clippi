@@ -10,10 +10,12 @@ import sys
 import tempfile
 import types
 import unittest
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Iterator
+from unittest import mock
 
 
 def _install_harbor_stubs() -> None:
@@ -209,6 +211,7 @@ _ADAPTER_PATH = Path(__file__).with_name("clippi.py")
 _SPEC = importlib.util.spec_from_file_location("clippi_harbor_adapter", _ADAPTER_PATH)
 assert _SPEC and _SPEC.loader
 _MOD = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = _MOD
 _SPEC.loader.exec_module(_MOD)
 Clippi = _MOD.Clippi
 
@@ -218,9 +221,21 @@ class _FakeConnection:
     provider: str | None
     candidate_base_url: str | None
     user_supplied_base_url: str | None
-    api_format: ModelApiFormat | None
+    model_api_format: ModelApiFormat | None
     api_key: str | None
     env: dict[str, str]
+
+
+@contextmanager
+def _with_connection(agent: Any, conn: _FakeConnection) -> Iterator[None]:
+    if isinstance(getattr(type(agent), "model_connection", None), property):
+        with mock.patch.object(
+            type(agent), "model_connection", new_callable=mock.PropertyMock, return_value=conn
+        ):
+            yield
+    else:
+        agent.model_connection = conn
+        yield
 
 
 class ClippiHarborAdapterTest(unittest.TestCase):
@@ -229,7 +244,7 @@ class ClippiHarborAdapterTest(unittest.TestCase):
             provider="huggingface",
             candidate_base_url="http://127.0.0.1:41234/v1",
             user_supplied_base_url="http://127.0.0.1:41234/v1",
-            api_format=ModelApiFormat.OPENAI_CHAT_COMPLETIONS,
+            model_api_format=ModelApiFormat.OPENAI_CHAT_COMPLETIONS,
             api_key="hf_test_token",
             env={"CLIPPI_API_KEY": "hf_test_token"},
         )
@@ -237,14 +252,16 @@ class ClippiHarborAdapterTest(unittest.TestCase):
             agent = Clippi(
                 logs_dir=Path(tmp),
                 model_name="huggingface/zai-org/GLM-5.3-Flash:zai-org",
-                model_connection=conn,
+                base_url="http://127.0.0.1:41234/v1",
+                model_api_format=ModelApiFormat.OPENAI_CHAT_COMPLETIONS,
                 reasoning_effort="high",
                 context_window=1048576,
                 max_tokens=131072,
                 supports_vision=True,
                 max_turns=0,
             )
-            settings = agent._build_settings()
+            with _with_connection(agent, conn):
+                settings = agent._build_settings()
 
         self.assertEqual(settings["provider"], "harbor")
         self.assertEqual(settings["model"], "zai-org/GLM-5.3-Flash:zai-org")
@@ -269,7 +286,7 @@ class ClippiHarborAdapterTest(unittest.TestCase):
             provider="anthropic",
             candidate_base_url=None,
             user_supplied_base_url=None,
-            api_format=ModelApiFormat.ANTHROPIC_MESSAGES,
+            model_api_format=ModelApiFormat.ANTHROPIC_MESSAGES,
             api_key="sk-ant-test",
             env={"CLIPPI_API_KEY": "sk-ant-test"},
         )
@@ -277,9 +294,9 @@ class ClippiHarborAdapterTest(unittest.TestCase):
             agent = Clippi(
                 logs_dir=Path(tmp),
                 model_name="anthropic/claude-sonnet-4-6",
-                model_connection=conn,
             )
-            settings = agent._build_settings()
+            with _with_connection(agent, conn):
+                settings = agent._build_settings()
 
         self.assertEqual(settings["provider"], "anthropic")
         self.assertEqual(settings["model"], "claude-sonnet-4-6")
@@ -292,7 +309,7 @@ class ClippiHarborAdapterTest(unittest.TestCase):
             provider="openai",
             candidate_base_url="http://127.0.0.1:8080/v1",
             user_supplied_base_url="http://127.0.0.1:8080/v1",
-            api_format=ModelApiFormat.OPENAI_RESPONSES,
+            model_api_format=ModelApiFormat.OPENAI_RESPONSES,
             api_key="sk-test",
             env={"CLIPPI_API_KEY": "sk-test"},
         )
@@ -304,7 +321,8 @@ class ClippiHarborAdapterTest(unittest.TestCase):
             agent = Clippi(
                 logs_dir=logs_dir,
                 model_name="openai/gpt-5.4",
-                model_connection=conn,
+                base_url="http://127.0.0.1:8080/v1",
+                model_api_format=ModelApiFormat.OPENAI_RESPONSES,
                 reasoning_effort="medium",
             )
 
@@ -318,7 +336,8 @@ class ClippiHarborAdapterTest(unittest.TestCase):
             agent.exec_as_agent = fake_exec  # type: ignore[method-assign]
 
             ctx = AgentContext()
-            asyncio.run(agent.run("Fix the bug", environment=object(), context=ctx))
+            with _with_connection(agent, conn):
+                asyncio.run(agent.run("Fix the bug", environment=object(), context=ctx))
 
             self.assertEqual(uploaded[0], ("prompt.txt", "Fix the bug"))
             run_cmd, run_env = commands[0]
