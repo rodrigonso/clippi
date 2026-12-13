@@ -105,6 +105,16 @@ void RuntimeAnnounceSession(InteractiveRuntime* rt, StrView projectKey,
   ArenaRelease(&scratch);
 }
 
+void RuntimeSyncSessionTitle(InteractiveRuntime* rt) {
+  if (!rt || !rt->TuiView || !rt->Harness) return;
+  Arena scratch = ArenaCreate((usize)1 << 20);
+  SessionInfo info = {};
+  bool ok = SessionResult_IsOk(
+      AgentHarness_DescribeSession(&scratch, rt->Harness, &info));
+  Tui_SetSessionTitle(rt->TuiView, ok ? info.DisplayTitle : StrView{});
+  ArenaRelease(&scratch);
+}
+
 void PlainCommandNotice(void*, StrView message) {
   printf("%.*s\n", (int)message.Length, message.Data);
 }

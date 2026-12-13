@@ -122,6 +122,7 @@ AppExtension ShellDirectoryExtension_Make(ShellDirectoryExtension* state,
 
 void RuntimeAnnounceSession(InteractiveRuntime* rt, StrView projectKey,
                             DurableId sessionId);
+void RuntimeSyncSessionTitle(InteractiveRuntime* rt);
 
 extern volatile i32 g_abort;
 extern AgentHarness* g_activeHarness;

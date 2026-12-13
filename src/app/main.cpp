@@ -535,6 +535,7 @@ static void RunTuiRepl(InteractiveRuntime* rt) {
 
   Http_GlobalInit();
   Tui_LoadStartupContext(&tui);
+  RuntimeSyncSessionTitle(rt);
 
   AppCommandUx commandUx = {&tui, TuiCommandNotice, TuiCommandError};
   EmitCommandNotice(

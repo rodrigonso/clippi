@@ -161,8 +161,10 @@ bool RuntimeRollbackSessionSwitch(
     return false;
   bool restored = RuntimeRestorePreviousSession(
       rt, previousSessionId, previousConfig, ux);
-  if (restored && rt->TuiView)
+  if (restored && rt->TuiView) {
     Tui_LoadStartupContext(rt->TuiView);
+    RuntimeSyncSessionTitle(rt);
+  }
   return restored;
 }
 
@@ -365,6 +367,7 @@ SessionResult RuntimeSwitchToLog(InteractiveRuntime* rt,
   if (rt->TuiView) {
     Tui_SetModelProfile(rt->TuiView, targetModel.Id, targetProfile);
     Tui_LoadStartupContext(rt->TuiView);
+    RuntimeSyncSessionTitle(rt);
   }
 
   RuntimeAnnounceSession(rt, targetInfo->ProjectKey, targetInfo->SessionId);
