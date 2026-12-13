@@ -441,9 +441,11 @@ struct MdCtx {
 
 void RenderBlocks(MdCtx* ctx, StrView md);
 
-void PushRow(MdCtx* ctx, Array<Span> spans, Span continuation, bool hasContinuation) {
+void PushRow(MdCtx* ctx, Array<Span> spans, Span continuation, bool hasContinuation,
+             bool skipOnCopy = false) {
   SpanLine row = {};
   row.Spans = spans;
+  row.SkipOnCopy = skipOnCopy;
   if (hasContinuation) {
     row.Continuation = continuation;
     row.HasContinuation = true;
@@ -466,9 +468,9 @@ void FlushPendingBlank(MdCtx* ctx) {
 
 void PushTextRow(MdCtx* ctx, StrView text, Style style, StrView indent) {
   Array<Span> spans = Array_Make<Span>(ctx->A, 2);
-  if (indent.Length) Array_Push(&spans, Span{indent, style, true});
+  if (indent.Length) Array_Push(&spans, Span_Decorative(indent, style));
   if (text.Length) Array_Push(&spans, Span{text, style, false});
-  PushRow(ctx, spans, Span{indent, style, true}, indent.Length != 0);
+  PushRow(ctx, spans, Span_Decorative(indent, style), indent.Length != 0);
 }
 
 void InlineInto(MdCtx* ctx, StrView text, Style base, Array<Span>* out) {
@@ -788,7 +790,8 @@ void RenderNested(MdCtx* ctx, StrView content, Span firstPrefix, Span restPrefix
       continuation = StrBuf_View(&joined);
       if (IsBlank(contPrefix)) continuationStyle = src.Continuation.St;
     }
-    PushRow(ctx, spans, Span{continuation, continuationStyle, true}, continuation.Length != 0);
+    PushRow(ctx, spans, Span_Decorative(continuation, continuationStyle),
+            continuation.Length != 0, src.SkipOnCopy);
   }
 }
 
@@ -813,7 +816,11 @@ void WrapSpansToWidth(Arena* a, const Array<Span>* spans, u16 width,
         u32 room = width - col;
         u32 take = token.Length < room ? token.Length : room;
         if (take == 0) continue;
-        Array_Push(&current, Span{Slice(token, 0, take), span.St, false});
+        Span piece = span;
+        piece.Text = Slice(token, 0, take);
+        piece.KeepLeading = false;
+        piece.Live = false;
+        Array_Push(&current, piece);
         col += take;
         continue;
       }
@@ -825,7 +832,10 @@ void WrapSpansToWidth(Arena* a, const Array<Span>* spans, u16 width,
         col = 0;
       }
       if (col + tokenWidth <= width) {
-        Array_Push(&current, Span{token, span.St, false});
+        Span piece = span;
+        piece.Text = token;
+        piece.KeepLeading = false;
+        Array_Push(&current, piece);
         col += tokenWidth;
         continue;
       }
@@ -842,7 +852,10 @@ void WrapSpansToWidth(Arena* a, const Array<Span>* spans, u16 width,
           j = next;
           if (col + segWidth >= width) break;
         }
-        Array_Push(&current, Span{Slice(token, segStart, j), span.St, false});
+        Span piece = span;
+        piece.Text = Slice(token, segStart, j);
+        piece.KeepLeading = false;
+        Array_Push(&current, piece);
         col += segWidth;
         if (j < token.Length) {
           Array_Push(rows, current);
@@ -1290,16 +1303,17 @@ void RenderCodeBlock(MdCtx* ctx, StrView info, const StrView* bodyLines, u32 bod
   FlushPendingBlank(ctx);
   Style bar = Recolour(ctx->Base, ctx->Color, ctx->Theme->CodeBar, ATTR_NONE);
   Style body = Recolour(ctx->Base, ctx->Color, ctx->Theme->CodeBlock, ATTR_NONE);
-  Span barSpan = Span{SVL("\xe2\x94\x82 "), bar, true};
+  Span barSpan = Span_Decorative(SVL("\xe2\x94\x82 "), bar);
   CodeLang lang = DetectCodeLang(info);
   HighlightState hl = {};
 
   if (info.Length) {
     Array<Span> head = Array_Make<Span>(ctx->A, 2);
     Array_Push(&head, barSpan);
-    Array_Push(&head, Span{info, Recolour(ctx->Base, ctx->Color, ctx->Theme->LinkUrl, ATTR_ITALIC),
-                           false});
-    PushRow(ctx, head, barSpan, true);
+    Array_Push(&head, Span_Decorative(
+                          info, Recolour(ctx->Base, ctx->Color, ctx->Theme->LinkUrl, ATTR_ITALIC),
+                          false));
+    PushRow(ctx, head, barSpan, true, true);
   }
 
   for (u32 i = 0; i < bodyCount; i++) {
@@ -1316,7 +1330,7 @@ void RenderCodeBlock(MdCtx* ctx, StrView info, const StrView* bodyLines, u32 bod
   if (!info.Length && bodyCount == 0) {
     Array<Span> empty = Array_Make<Span>(ctx->A, 1);
     Array_Push(&empty, barSpan);
-    PushRow(ctx, empty, barSpan, true);
+    PushRow(ctx, empty, barSpan, true, true);
   }
   ctx->PendingBlank = true;
 }
@@ -1326,9 +1340,10 @@ void RenderHorizontalRule(MdCtx* ctx) {
   u32 width = ctx->Width < 80 ? ctx->Width : 80u;
   if (width < 1) width = 1;
   Array<Span> spans = Array_Make<Span>(ctx->A, 1);
-  Array_Push(&spans, Span{Repeat(ctx->A, SVL("\xe2\x94\x80"), width),
-                          Recolour(ctx->Base, ctx->Color, ctx->Theme->Rule, ATTR_NONE), false});
-  PushRow(ctx, spans, Span{}, false);
+  Array_Push(&spans,
+             Span_Decorative(Repeat(ctx->A, SVL("\xe2\x94\x80"), width),
+                             Recolour(ctx->Base, ctx->Color, ctx->Theme->Rule, ATTR_NONE), false));
+  PushRow(ctx, spans, Span{}, false, true);
   ctx->PendingBlank = true;
 }
 
@@ -1343,13 +1358,20 @@ void PushInlineRows(MdCtx* ctx, StrView text, Style base) {
     u32 start = 0;
     for (u32 j = 0; j < sp.Text.Length; j++) {
       if (sp.Text.Data[j] != '\n') continue;
-      if (j > start) Array_Push(&row, Span{Slice(sp.Text, start, j), sp.St, sp.KeepLeading});
+      if (j > start) {
+        Span piece = sp;
+        piece.Text = Slice(sp.Text, start, j);
+        Array_Push(&row, piece);
+      }
       PushRow(ctx, row, Span{}, false);
       row = Array_Make<Span>(ctx->A, 8);
       start = j + 1;
     }
-    if (start < sp.Text.Length)
-      Array_Push(&row, Span{Slice(sp.Text, start, sp.Text.Length), sp.St, sp.KeepLeading});
+    if (start < sp.Text.Length) {
+      Span piece = sp;
+      piece.Text = Slice(sp.Text, start, sp.Text.Length);
+      Array_Push(&row, piece);
+    }
   }
   PushRow(ctx, row, Span{}, false);
 }
@@ -1486,8 +1508,8 @@ void RenderTable(MdCtx* ctx, const StrView* lines, u32 lineCount, u32 columns) {
     }
     StrBuf_AppendCStr(&line, rule.Right);
     Array<Span> spans = Array_Make<Span>(ctx->A, 1);
-    Array_Push(&spans, Span{StrBuf_View(&line), border, true});
-    PushRow(ctx, spans, Span{}, false);
+    Array_Push(&spans, Span_Decorative(StrBuf_View(&line), border));
+    PushRow(ctx, spans, Span{}, false, true);
   };
 
   pushRule(kTop);
@@ -1506,10 +1528,14 @@ void RenderTable(MdCtx* ctx, const StrView* lines, u32 lineCount, u32 columns) {
     }
 
     for (u32 line = 0; line < height; line++) {
-      Array<Span> spans = Array_Make<Span>(ctx->A, columns * 4 + 2);
-      Array_Push(&spans, Span{SVL("\xe2\x94\x82 "), border, true});
+      Array<Span> spans = Array_Make<Span>(ctx->A, columns * 6 + 2);
+      Array_Push(&spans, Span_Decorative(SVL("\xe2\x94\x82 "), border));
       for (u32 c = 0; c < columns; c++) {
-        if (c) Array_Push(&spans, Span{SVL(" \xe2\x94\x82 "), border, true});
+        if (c) {
+          Array_Push(&spans, Span_Decorative(SVL(" "), border));
+          Array_Push(&spans, Span{SVL("\xe2\x94\x82"), border, true, false, SpanRole::TabSeparator});
+          Array_Push(&spans, Span_Decorative(SVL(" "), border));
+        }
         u32 used = 0;
         Array<Span>* cellRow = line < wrapped.Data[c].Count ? &wrapped.Data[c].Data[line] : nullptr;
         if (cellRow) used = SpansWidth(cellRow);
@@ -1519,8 +1545,7 @@ void RenderTable(MdCtx* ctx, const StrView* lines, u32 lineCount, u32 columns) {
         else if (aligns.Data[c] == TableAlign::Center) padLeft = padTotal / 2;
         u32 padRight = padTotal - padLeft;
 
-        if (padLeft)
-          Array_Push(&spans, Span{SpacesOf(ctx->A, padLeft), cellBase, true});
+        if (padLeft) Array_Push(&spans, Span_Decorative(SpacesOf(ctx->A, padLeft), cellBase));
         if (cellRow) {
           for (u32 k = 0; k < cellRow->Count; k++) {
             Span sp = cellRow->Data[k];
@@ -1528,10 +1553,9 @@ void RenderTable(MdCtx* ctx, const StrView* lines, u32 lineCount, u32 columns) {
             Array_Push(&spans, sp);
           }
         }
-        if (padRight)
-          Array_Push(&spans, Span{SpacesOf(ctx->A, padRight), cellBase, true});
+        if (padRight) Array_Push(&spans, Span_Decorative(SpacesOf(ctx->A, padRight), cellBase));
       }
-      Array_Push(&spans, Span{SVL(" \xe2\x94\x82"), border, true});
+      Array_Push(&spans, Span_Decorative(SVL(" \xe2\x94\x82"), border));
       PushRow(ctx, spans, Span{}, false);
     }
     if (header) pushRule(kSep);
@@ -1641,8 +1665,8 @@ void RenderListItem(MdCtx* ctx, const Array<StrView>* lines, u32* index, const L
   u16 innerWidth = ctx->Width > markerWidth ? (u16)(ctx->Width - markerWidth) : (u16)1;
 
   RenderNested(ctx, StrBuf_View(&content), Span{markerText, bullet, true},
-               Span{pad, ctx->Base, true}, pad, ctx->Base, innerWidth, ctx->Base, childIndent,
-               ctx->ListDepth + 1);
+               Span_Decorative(pad, ctx->Base), pad, ctx->Base, innerWidth,
+               ctx->Base, childIndent, ctx->ListDepth + 1);
 }
 
 void RenderList(MdCtx* ctx, const Array<StrView>* lines, u32* index) {
@@ -1722,7 +1746,7 @@ void RenderQuote(MdCtx* ctx, const Array<StrView>* lines, u32* index) {
   Style quoteBase = Recolour(ctx->Base, ctx->Color, ctx->Theme->Quote, ATTR_ITALIC);
   StrView bar = SVL("\xe2\x94\x82 ");
   u16 innerWidth = ctx->Width > 2 ? (u16)(ctx->Width - 2) : (u16)1;
-  Span barSpan = Span{bar, borderStyle, true};
+  Span barSpan = Span_Decorative(bar, borderStyle);
   RenderNested(ctx, StrBuf_View(&content), barSpan, barSpan, bar, borderStyle, innerWidth,
                quoteBase);
   ctx->PendingBlank = true;

@@ -623,7 +623,25 @@ void TestLineModel() {
     DisplayRowLayout layout = LineModel_LayoutDisplayRow(&withRight, 6);
     CHECK_ALL(layout.LeftLimit == 3, layout.RightColumn == 4, layout.ContentEnd == 6,
               TextEq(LineModel_ExtractDisplayRow(&a, &layout, 0, 6),
-                     SVL("abc R\xcc\x81")));
+                     SVL("abc R\xcc\x81")),
+              TextEq(LineModel_ExtractCopyRow(&a, &layout, 0, 6), SVL("abc")));
+  }
+
+  {
+    SpanLine tableRow = {};
+    tableRow.Spans = Array_Make<Span>(&a, 7);
+    Array_Push(&tableRow.Spans, Span_Decorative(SVL("\xe2\x94\x82 ")));
+    Array_Push(&tableRow.Spans, Span{SVL("foo"), StyleDefault(), true});
+    Array_Push(&tableRow.Spans, Span_Decorative(SVL("  ")));
+    Array_Push(&tableRow.Spans,
+               Span{SVL(" \xe2\x94\x82 "), StyleDefault(), true, false, SpanRole::TabSeparator});
+    Array_Push(&tableRow.Spans, Span{SVL("42"), StyleDefault(), true});
+    Array_Push(&tableRow.Spans, Span_Decorative(SVL(" \xe2\x94\x82")));
+    DisplayRowLayout layout = LineModel_LayoutDisplayRow(&tableRow, 20);
+    CHECK_ALL(layout.HasContent,
+              TextEq(LineModel_ExtractCopyRow(&a, &layout, 0, 20), SVL("foo\t42")),
+              TextEq(LineModel_ExtractCopyRow(&a, &layout, 0, 8), SVL("foo")),
+              TextEq(LineModel_ExtractCopyRow(&a, &layout, 8, 20), SVL("42")));
   }
 
   {

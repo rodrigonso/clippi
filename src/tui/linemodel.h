@@ -5,12 +5,30 @@
 #include "tui/theme.h"
 #include "tui/toolview.h"
 
+enum class SpanRole : u8 {
+  Content = 0,
+  Decorative = 1,
+  TabSeparator = 2,
+};
+
+enum class RowWrap : u8 {
+  HardNewline = 0,
+  SoftSpace = 1,
+  SoftDirect = 2,
+};
+
 struct Span {
   StrView Text;
   Style St;
   bool KeepLeading = false;
   bool Live = false;
+  SpanRole Role = SpanRole::Content;
 };
+
+inline Span Span_Decorative(StrView text, Style st = StyleDefault(),
+                            bool keepLeading = true, bool live = false) {
+  return Span{text, st, keepLeading, live, SpanRole::Decorative};
+}
 
 struct SpanLine {
   Array<Span> Spans;
@@ -22,6 +40,8 @@ struct SpanLine {
   bool HasContinuation;
   bool HasHiddenContent;
   bool IsEntryStart;
+  bool SkipOnCopy;
+  RowWrap Wrap;
 };
 
 struct DisplayRowLayout {
@@ -32,6 +52,7 @@ struct DisplayRowLayout {
   u16 HiddenColumn;
   u16 RightColumn;
   u16 ContentEnd;
+  bool HasContent;
 };
 
 struct DisplayRowRun {
@@ -39,6 +60,7 @@ struct DisplayRowRun {
   Style St;
   u16 Column;
   u16 CellWidth;
+  SpanRole Role;
 };
 
 struct DisplayRowIterator {
@@ -163,6 +185,8 @@ DisplayRowRange LineModel_NormalizeDisplayRowRange(const DisplayRowLayout* layou
                                                    u16 focus);
 StrView LineModel_ExtractDisplayRow(Arena* arena, const DisplayRowLayout* layout, u16 anchor,
                                     u16 focus);
+StrView LineModel_ExtractCopyRow(Arena* arena, const DisplayRowLayout* layout, u16 anchor,
+                                 u16 focus);
 u64 LineModel_HashDisplayRow(const DisplayRowLayout* layout, u16 anchor, u16 focus);
 
 void LineModel_BeginAssistant(LineModel* m);
