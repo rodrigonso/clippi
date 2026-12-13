@@ -19,6 +19,14 @@ struct Term {
 #endif
 };
 
+enum class TermProgressState : u8 {
+  None = 0,
+  Normal = 1,
+  Error = 2,
+  Indeterminate = 3,
+  Paused = 4,
+};
+
 bool Term_IsInteractive();
 
 bool Term_SupportsTrueColor();
@@ -38,6 +46,8 @@ const char* Term_SetupSequence();
 const char* Term_TeardownSequence();
 
 void Term_AppendOSC52(StrBuf* out, StrView data);
+void Term_AppendTitle(StrBuf* out, StrView title);
+void Term_AppendProgress(StrBuf* out, TermProgressState state, u8 percent = 0);
 
 bool Term_CopySystemClipboard(StrView data);
 

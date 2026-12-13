@@ -264,8 +264,10 @@ struct Tui {
 
   StrView Cwd;
   StrView Branch;
+  StrView SessionTitle;
   char CwdStorage[4096];
   char BranchStorage[512];
+  char SessionTitleStorage[160];
 
   bool Follow;
   u32 Top;
@@ -301,6 +303,10 @@ struct Tui {
   StrBuf ClipboardSend;
 #endif
   StrBuf ClipboardOsc;
+  StrBuf StatusOsc;
+  StrBuf LastTermTitle;
+  TermProgressState LastTermProgress;
+  bool HasTermStatus;
 
   u32 CopyNoticeChars;
   u64 CopyNoticeExpiryMs;
@@ -321,6 +327,7 @@ void Tui_Stop(Tui* t);
 
 void Tui_LoadStartupContext(Tui* t);
 void Tui_SetStartupContext(Tui* t, StrView cwd, StrView branch);
+void Tui_SetSessionTitle(Tui* t, StrView title);
 
 void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts);
 
@@ -409,5 +416,6 @@ bool Tui_HasPendingDisplay(const Tui* t);
 
 void Tui_ComposeFrame(Tui* t, u16 cols, u16 rows, u64 nowMs = 0);
 bool Tui_TestDrainShutdown(Tui* t, ScreenWriter write, void* user);
+bool Tui_TestPrepareTerminalStatus(Tui* t, StrBuf* out);
 
 volatile i32* Tui_Abort(Tui* t);

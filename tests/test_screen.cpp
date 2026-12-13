@@ -27,6 +27,20 @@ void TestScreen() {
   Term_AppendOSC52(&osc52, StrView{binary, sizeof(binary)});
   CHECK(StrView_Eq(StrBuf_View(&osc52), SVL("before:\x1b]52;c;AP8QZg==\x07")));
 
+  StrBuf title = StrBuf_Make(&a, 64);
+  Term_AppendTitle(&title, SVL("  clippi\x07\x1b[31m\t\n \xc2\x9c repo\x7f "));
+  CHECK(StrView_Eq(StrBuf_View(&title), SVL("\x1b]0;clippi[31m repo\x07")));
+
+  StrBuf progress = StrBuf_Make(&a, 64);
+  Term_AppendProgress(&progress, TermProgressState::None);
+  Term_AppendProgress(&progress, TermProgressState::Indeterminate);
+  Term_AppendProgress(&progress, TermProgressState::Normal, 42);
+  Term_AppendProgress(&progress, TermProgressState::Error, 150);
+  Term_AppendProgress(&progress, TermProgressState::Paused, 100);
+  CHECK(StrView_Eq(
+      StrBuf_View(&progress),
+      SVL("\x1b]9;4;0\x07\x1b]9;4;3\x07\x1b]9;4;1;42\x07\x1b]9;4;2;100\x07\x1b]9;4;4;100\x07")));
+
   CHECK_ALL(Color_NearestXterm256(0x00, 0x78, 0xd4) == 32,
             Color_NearestXterm256(0x10, 0x89, 0x3e) == 29,
             Color_NearestXterm256(0xff, 0xaf, 0x00) == 214,

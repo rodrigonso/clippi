@@ -1423,6 +1423,83 @@ static void TestCommandPaletteUpgrades() {
   ArenaRelease(&ap2);
 }
 
+static void TestTerminalTitleAndProgress() {
+  Arena a = ArenaCreate();
+  Tui* t = ArenaPushStruct(&a, Tui);
+  InitHeadlessTui(t, &a, false);
+  Tui_SetStartupContext(t, SVL("C:\\Users\\dev\\my-repo\\"), SVL("main"));
+
+  StrBuf out = StrBuf_Make(&a, 256);
+  CHECK(Tui_TestPrepareTerminalStatus(t, &out));
+  CHECK(StrView_Eq(StrBuf_View(&out),
+                   SVL("\x1b]0;clippi \xc2\xb7 my-repo\x07\x1b]9;4;0\x07")));
+
+  StrBuf_Clear(&out);
+  CHECK(!Tui_TestPrepareTerminalStatus(t, &out));
+
+  CHECK(Tui_AcceptPrompt(t, SVL("\n  \tfix\n\ttitle\x07 bug  ")));
+  StrBuf_Clear(&out);
+  CHECK(Tui_TestPrepareTerminalStatus(t, &out));
+  CHECK(StrView_Eq(
+      StrBuf_View(&out),
+      SVL("\x1b]0;\xe2\x97\x8f clippi \xc2\xb7 fix title bug\x07\x1b]9;4;3\x07")));
+
+  StrView options[] = {SVL("Allow"), SVL("Deny")};
+  CHECK(Tui_BeginSelection(t, SVL("Approve tool?"), options, 2));
+  StrBuf_Clear(&out);
+  CHECK(Tui_TestPrepareTerminalStatus(t, &out));
+  CHECK(StrView_Eq(
+      StrBuf_View(&out),
+      SVL("\x1b]0;! clippi \xc2\xb7 fix title bug\x07\x1b]9;4;4;100\x07")));
+
+  Feed(t, "\r");
+  StrBuf_Clear(&out);
+  CHECK(Tui_TestPrepareTerminalStatus(t, &out));
+  CHECK(StrView_Eq(
+      StrBuf_View(&out),
+      SVL("\x1b]0;\xe2\x97\x8f clippi \xc2\xb7 fix title bug\x07\x1b]9;4;3\x07")));
+
+  Tui_SetSessionTitle(t, SVL("custom name"));
+  StrBuf_Clear(&out);
+  CHECK(Tui_TestPrepareTerminalStatus(t, &out));
+  CHECK(StrView_Eq(
+      StrBuf_View(&out),
+      SVL("\x1b]0;\xe2\x97\x8f clippi \xc2\xb7 custom name\x07")));
+
+  Tui_TurnEnded(t);
+  DrainDisplay(t);
+  StrBuf_Clear(&out);
+  CHECK(Tui_TestPrepareTerminalStatus(t, &out));
+  CHECK(StrView_Eq(StrBuf_View(&out),
+                   SVL("\x1b]0;clippi \xc2\xb7 custom name\x07\x1b]9;4;0\x07")));
+
+  CHECK(Tui_BeginSelection(t, SVL("Choose model"), options, 2));
+  StrBuf_Clear(&out);
+  CHECK(!Tui_TestPrepareTerminalStatus(t, &out));
+  Feed(t, "\x1b");
+
+  Tui_SetSessionTitle(t, SVL("   \t\n  "));
+  StrBuf_Clear(&out);
+  CHECK(Tui_TestPrepareTerminalStatus(t, &out));
+  CHECK(StrView_Eq(StrBuf_View(&out), SVL("\x1b]0;clippi \xc2\xb7 my-repo\x07")));
+
+  Tui_SetSessionTitle(
+      t,
+      SVL("this is a deliberately long session title that should truncate cleanly"));
+  StrBuf_Clear(&out);
+  CHECK(Tui_TestPrepareTerminalStatus(t, &out));
+  CHECK(StrView_StartsWith(StrBuf_View(&out), SVL("\x1b]0;clippi \xc2\xb7 this is a ")));
+  CHECK(StrView_EndsWith(StrBuf_View(&out), SVL("\xe2\x80\xa6\x07")));
+
+  CHECK(Tui_ClearSession(t));
+  StrBuf_Clear(&out);
+  CHECK(Tui_TestPrepareTerminalStatus(t, &out));
+  CHECK(StrView_Eq(StrBuf_View(&out), SVL("\x1b]0;clippi \xc2\xb7 my-repo\x07")));
+
+  Tui_Stop(t);
+  ArenaRelease(&a);
+}
+
 void TestTui() {
   g_displayDrainsOk = true;
   Arena a = ArenaCreate();
@@ -1441,6 +1518,7 @@ void TestTui() {
   TestTranscriptAppend(&a);
   TestHydratedRuns(&a);
   TestSubmitDeadline();
+  TestTerminalTitleAndProgress();
   TuiOpts o;
   o.ModelName = SVL("test-model");
   o.Color = true;

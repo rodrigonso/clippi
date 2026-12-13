@@ -2472,9 +2472,11 @@ void RenderLoop(void* arg) {
     Compose(t);
     t->InputDirty = false;
     bool writeClipboard = PrepareClipboardOutput(t);
+    bool writeStatusOsc = PrepareTerminalStatusOutput(t);
     Mutex_Unlock(&t->Lock);
     Screen_Flush(&t->Scr);
     u64 frameEndUs = MonotonicMicros();
+    if (writeStatusOsc) Term_Write(t->StatusOsc.Data, t->StatusOsc.Length);
     if (writeClipboard) {
       Term_Write(t->ClipboardOsc.Data, t->ClipboardOsc.Length);
 #if defined(__APPLE__)
@@ -2530,6 +2532,14 @@ bool Tui_TestDrainShutdown(Tui* t, ScreenWriter write, void* user) {
   return DrainShutdownOutput(t, write, user);
 }
 
+bool Tui_TestPrepareTerminalStatus(Tui* t, StrBuf* out) {
+  Mutex_Lock(&t->Lock);
+  bool changed = PrepareTerminalStatusOutput(t);
+  if (changed && out) StrBuf_Append(out, StrBuf_View(&t->StatusOsc));
+  Mutex_Unlock(&t->Lock);
+  return changed;
+}
+
 bool Tui_Start(Tui* t, Arena* mem, TuiOpts opts) {
   if (!Term_IsInteractive()) return false;
   Tui_InitModel(t, mem, opts);
@@ -2546,6 +2556,8 @@ bool Tui_Start(Tui* t, Arena* mem, TuiOpts opts) {
 
   Compose(t);
   Screen_Flush(&t->Scr);
+  if (PrepareTerminalStatusOutput(t))
+    Term_Write(t->StatusOsc.Data, t->StatusOsc.Length);
 
   if (!Thread_Start(&t->InputThread, InputLoop, t)) {
     Tui_Stop(t);
@@ -2572,6 +2584,19 @@ void Tui_SetStartupContext(Tui* t, StrView cwd, StrView branch) {
   t->Cwd = CopyStartupText(t->CwdStorage, (u32)sizeof(t->CwdStorage), cwd);
   t->Branch =
       CopyStartupText(t->BranchStorage, (u32)sizeof(t->BranchStorage), branch);
+  Wake(t);
+  Mutex_Unlock(&t->Lock);
+}
+
+static void SetSessionTitleLocked(Tui* t, StrView title) {
+  t->SessionTitle = FormatTerminalTitleLabel(
+      t->SessionTitleStorage, (u32)sizeof(t->SessionTitleStorage), title,
+      kMaxTitleLabelCells);
+}
+
+void Tui_SetSessionTitle(Tui* t, StrView title) {
+  Mutex_Lock(&t->Lock);
+  SetSessionTitleLocked(t, title);
   Wake(t);
   Mutex_Unlock(&t->Lock);
 }
@@ -2675,6 +2700,8 @@ void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts) {
   t->ClipboardSend = StrBuf_Make(mem, 256);
 #endif
   t->ClipboardOsc = StrBuf_Make(mem, 384);
+  t->StatusOsc = StrBuf_Make(mem, 256);
+  t->LastTermTitle = StrBuf_Make(mem, 192);
   Mutex_Init(&t->Lock);
   Cond_Init(&t->SubmitCv);
   Cond_Init(&t->ModalCv);
@@ -2728,6 +2755,8 @@ bool Tui_ClearSession(Tui* t) {
   ClearCopyNotice(t);
   t->State = TuiState::Idle;
   ClearSessionScopedStringsLocked(t);
+  t->SessionTitle = {};
+  t->SessionTitleStorage[0] = 0;
   t->Use = {};
   t->ContextTokens = 0;
   t->Spinner = 0;
@@ -2890,6 +2919,7 @@ bool Tui_AcceptPrompt(Tui* t, StrView text) {
   }
   t->TurnFinishedPending = false;
   t->AgentRunning = true;
+  if (!t->SessionTitle.Length && text.Length) SetSessionTitleLocked(t, text);
   QueueUserDisplayLocked(t, text);
   Wake(t);
   Mutex_Unlock(&t->Lock);

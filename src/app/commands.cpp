@@ -97,6 +97,7 @@ static AppCommandHandlerResult HandleNameCommand(
     name = {};
   }
   SessionResult named = AgentHarness_SetName(rt->Harness, name);
+  if (SessionResult_IsOk(named)) RuntimeSyncSessionTitle(rt);
   ArenaRelease(&scratch);
   return CommandResult(named, name.Length ? SVL("session name updated")
                                           : SVL("session name cleared"));

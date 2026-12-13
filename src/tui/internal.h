@@ -119,7 +119,11 @@ void UpdateMouseDrag(Tui* t);
 bool AdvanceSelectionTick(Tui* t, u64 nowMs);
 void QueueClipboard(Tui* t, StrView text);
 bool QueueTranscriptClipboard(Tui* t);
+constexpr u32 kMaxTitleLabelCells = 48;
+
 bool PrepareClipboardOutput(Tui* t);
+StrView FormatTerminalTitleLabel(char* dst, u32 cap, StrView src, u32 maxCells);
+bool PrepareTerminalStatusOutput(Tui* t);
 void WriteTermOutput(void* user, const char* data, u32 n);
 bool DrainShutdownOutput(Tui* t, ScreenWriter write, void* user);
 

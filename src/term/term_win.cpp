@@ -3,6 +3,9 @@
 #include <string.h>
 #include <windows.h>
 
+static wchar_t g_savedTitle[256];
+static bool g_hasSavedTitle = false;
+
 bool Term_IsInteractive() {
   DWORD m;
   HANDLE ho = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -25,11 +28,16 @@ bool Term_Enter(Term* t) {
   t->SavedOutMode = outMode;
   t->SavedInMode = inMode;
   t->SavedCP = GetConsoleOutputCP();
+  constexpr DWORD kSavedTitleCap =
+      (DWORD)(sizeof(g_savedTitle) / sizeof(g_savedTitle[0]));
+  DWORD titleLen = GetConsoleTitleW(g_savedTitle, kSavedTitleCap);
+  g_hasSavedTitle = titleLen > 0 && titleLen < kSavedTitleCap;
 
   if (!SetConsoleOutputCP(CP_UTF8) ||
       !SetConsoleMode(ho, outMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING |
                               DISABLE_NEWLINE_AUTO_RETURN) ||
       !SetConsoleMode(hi, ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_EXTENDED_FLAGS)) {
+    g_hasSavedTitle = false;
     SetConsoleMode(ho, outMode);
     SetConsoleMode(hi, inMode);
     SetConsoleOutputCP(t->SavedCP);
@@ -44,6 +52,12 @@ bool Term_Enter(Term* t) {
 
 void Term_Exit(Term* t) {
   if (!t->Active) return;
+  // Restore Win32 console title before XTWINOPS 23t so hosts without title-stack
+  // support still recover it while hosts with title-stack pop their exact prior title.
+  if (g_hasSavedTitle) {
+    SetConsoleTitleW(g_savedTitle);
+    g_hasSavedTitle = false;
+  }
   Term_WriteStr(Term_TeardownSequence());
   FlushConsoleInputBuffer((HANDLE)t->HIn);
   SetConsoleMode((HANDLE)t->HOut, t->SavedOutMode);

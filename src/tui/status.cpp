@@ -323,4 +323,117 @@ void BuildStatusComponents(Tui* t, u16 statusY, u16 cols) {
   Ui_EndContainer(&t->Ui);
 }
 
+static StrView WorkspaceBasename(StrView cwd) {
+  u32 len = cwd.Length;
+  while (len > 1 && (cwd.Data[len - 1] == '/' || cwd.Data[len - 1] == '\\')) len--;
+  u32 start = 0;
+  for (u32 i = len; i > 0; i--) {
+    if (cwd.Data[i - 1] == '/' || cwd.Data[i - 1] == '\\') {
+      start = i;
+      break;
+    }
+  }
+  if (start < len) return StrView{cwd.Data + start, len - start};
+  return StrView{cwd.Data, len};
+}
+
+StrView FormatTerminalTitleLabel(char* dst, u32 cap, StrView src, u32 maxCells) {
+  if (cap < 2 || !src.Length || !maxCells) return StrView{};
+  u32 limit = cap - 1;
+  u32 budget = maxCells > 1 ? maxCells - 1 : 0;
+  u32 outLen = 0;
+  u32 cells = 0;
+  u32 fitLen = 0;
+  bool pendingSpace = false;
+  bool truncated = false;
+  u32 at = 0;
+  while (at < src.Length) {
+    u32 before = at;
+    u32 cp = Utf8Decode(src, &at);
+    if (cp == ' ' || cp == '\t' || cp == '\r' || cp == '\n') {
+      if (outLen) pendingSpace = true;
+      continue;
+    }
+    if (cp < 0x20 || cp == 0x7f || (cp >= 0x80 && cp <= 0x9f)) continue;
+    u32 bytes = at - before;
+    u32 w = CharCellWidth(cp);
+    u32 addBytes = bytes + (pendingSpace ? 1u : 0u);
+    u32 addCells = w + (pendingSpace ? 1u : 0u);
+    if (cells + addCells > maxCells || outLen + addBytes > limit) {
+      truncated = true;
+      break;
+    }
+    if (pendingSpace) {
+      dst[outLen++] = ' ';
+      cells++;
+      pendingSpace = false;
+    }
+    memcpy(dst + outLen, src.Data + before, bytes);
+    outLen += bytes;
+    cells += w;
+    if (cells <= budget && outLen + 3 <= limit) fitLen = outLen;
+  }
+  if (truncated) {
+    outLen = fitLen;
+    while (outLen && dst[outLen - 1] == ' ') outLen--;
+    if (outLen + 3 <= limit) {
+      memcpy(dst + outLen, "\xe2\x80\xa6", 3);
+      outLen += 3;
+    }
+  }
+  dst[outLen] = 0;
+  return StrView{dst, outLen};
+}
+
+bool PrepareTerminalStatusOutput(Tui* t) {
+  bool attention = t->AgentRunning && t->ModalKind != TuiModalKind::None;
+  bool working =
+      !attention && (t->AgentRunning || t->State != TuiState::Idle ||
+                     (t->OperationActive && t->ModalKind == TuiModalKind::None));
+  TermProgressState progress =
+      attention ? TermProgressState::Paused
+                : (working ? TermProgressState::Indeterminate
+                           : TermProgressState::None);
+  u8 percent = attention ? 100 : 0;
+
+  char titleBuf[192];
+  u32 titleLen = 0;
+  if (attention)
+    Put(titleBuf, (u32)sizeof(titleBuf), &titleLen, "! ");
+  else if (working)
+    Put(titleBuf, (u32)sizeof(titleBuf), &titleLen, "\xe2\x97\x8f ");
+  Put(titleBuf, (u32)sizeof(titleBuf), &titleLen, "clippi");
+
+  char labelBuf[160];
+  StrView label =
+      t->SessionTitle.Length
+          ? t->SessionTitle
+          : FormatTerminalTitleLabel(labelBuf, (u32)sizeof(labelBuf),
+                                     WorkspaceBasename(t->Cwd),
+                                     kMaxTitleLabelCells);
+  if (label.Length) {
+    Put(titleBuf, (u32)sizeof(titleBuf), &titleLen, " \xc2\xb7 ");
+    PutView(titleBuf, (u32)sizeof(titleBuf), &titleLen, label);
+  }
+
+  StrView title{titleBuf, titleLen};
+  bool titleChanged =
+      !t->HasTermStatus || !StrView_Eq(title, StrBuf_View(&t->LastTermTitle));
+  bool progressChanged = !t->HasTermStatus || progress != t->LastTermProgress;
+  if (!titleChanged && !progressChanged) return false;
+
+  StrBuf_Clear(&t->StatusOsc);
+  if (titleChanged) {
+    Term_AppendTitle(&t->StatusOsc, title);
+    StrBuf_Clear(&t->LastTermTitle);
+    StrBuf_Append(&t->LastTermTitle, title);
+  }
+  if (progressChanged) {
+    Term_AppendProgress(&t->StatusOsc, progress, percent);
+    t->LastTermProgress = progress;
+  }
+  t->HasTermStatus = true;
+  return true;
+}
+
 }

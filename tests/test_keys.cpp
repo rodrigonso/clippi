@@ -288,7 +288,9 @@ void TestKeys() {
 
   const char* setup = Term_SetupSequence();
   const char* teardown = Term_TeardownSequence();
-  CHECK_ALL(Contains(setup, "\x1b[>1u"), Contains(teardown, "\x1b[<1u"),
+  CHECK_ALL(Contains(setup, "\x1b[22;0t"), Contains(teardown, "\x1b[23;0t"),
+            Contains(teardown, "\x1b]9;4;0\x07"),
+            Contains(setup, "\x1b[>1u"), Contains(teardown, "\x1b[<1u"),
             Contains(setup, "\x1b[>4;2m"), Contains(teardown, "\x1b[>4;0m"));
   CHECK_ALL(Contains(setup, "\x1b[?1049h"), Contains(teardown, "\x1b[?1049l"),
             Contains(setup, "\x1b[?2004h"), Contains(teardown, "\x1b[?2004l"),

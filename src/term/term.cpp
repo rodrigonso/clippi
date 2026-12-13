@@ -23,11 +23,11 @@ void Term_Write(const char* data, u32 len) {
 void Term_WriteStr(const char* s) { Term_Write(s, (u32)strlen(s)); }
 
 static const char kSetup[] =
-    "\x1b[?1049h\x1b[2J\x1b[H\x1b[?2004h\x1b[?1003h\x1b[?1006h"
+    "\x1b[22;0t\x1b[?1049h\x1b[2J\x1b[H\x1b[?2004h\x1b[?1003h\x1b[?1006h"
     "\x1b[>4;2m\x1b[>1u";
 
 static const char kTeardown[] =
-    "\x1b[<1u\x1b[>4;0m"
+    "\x1b]9;4;0\x07\x1b[23;0t\x1b[<1u\x1b[>4;0m"
     "\x1b[?1006l\x1b[?1003l\x1b[?2004l\x1b[?25h\x1b[?1049l";
 
 const char* Term_SetupSequence() { return kSetup; }
@@ -101,6 +101,47 @@ void Term_AppendOSC52(StrBuf* out, StrView data) {
   StrBuf_Append(out, encoded);
   StrBuf_AppendChar(out, '\x07');
   ArenaRestore(out->Backing, mark);
+}
+
+void Term_AppendTitle(StrBuf* out, StrView title) {
+  StrBuf_Ensure(out, 5 + title.Length);
+  StrBuf_Append(out, SVL("\x1b]0;"));
+  bool wrote = false;
+  bool pendingSpace = false;
+  for (u32 i = 0; i < title.Length; i++) {
+    unsigned char ch = (unsigned char)title.Data[i];
+    if (ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ') {
+      if (wrote) pendingSpace = true;
+      continue;
+    }
+    if (ch < 0x20 || ch == 0x7f) continue;
+    if (ch == 0xc2 && i + 1 < title.Length) {
+      unsigned char next = (unsigned char)title.Data[i + 1];
+      if (next >= 0x80 && next <= 0x9f) {
+        i++;
+        continue;
+      }
+    }
+    if (pendingSpace) {
+      StrBuf_AppendChar(out, ' ');
+      pendingSpace = false;
+    }
+    StrBuf_AppendChar(out, (char)ch);
+    wrote = true;
+  }
+  StrBuf_AppendChar(out, '\x07');
+}
+
+void Term_AppendProgress(StrBuf* out, TermProgressState state, u8 percent) {
+  StrBuf_Append(out, SVL("\x1b]9;4;"));
+  StrBuf_AppendU64(out, (u64)state);
+  if (state != TermProgressState::None &&
+      state != TermProgressState::Indeterminate) {
+    u8 clamped = percent > 100 ? 100 : percent;
+    StrBuf_AppendChar(out, ';');
+    StrBuf_AppendU64(out, clamped);
+  }
+  StrBuf_AppendChar(out, '\x07');
 }
 
 static void RestoreAtExit() {
