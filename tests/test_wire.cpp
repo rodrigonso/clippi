@@ -245,6 +245,44 @@ void TestResponsesAdapter() {
                              SVL("{\"data\":[{\"id\":\"gpt-5.4\"},{\"id\":\"gpt-5.4-mini\"}]}"),
                              &list));
   CHECK(list.Count == 2);
+
+  WireModelsRequest codexModelsDefault = adapter->BuildModelsRequest(
+      &a, SVL("openai-codex"), SVL("https://chatgpt.com/backend-api"),
+      &codexAuth, {});
+  CHECK_ALL(codexModelsDefault.Supported,
+            StrView_Contains(codexModelsDefault.Url, "client_version="),
+            StrView_Contains(codexModelsDefault.Url, WIRE_CODEX_CLIENT_VERSION));
+
+  WireModelsRequest codexModelsCustom = adapter->BuildModelsRequest(
+      &a, SVL("openai-codex"), SVL("https://chatgpt.com/backend-api"),
+      &codexAuth, SVL("0.185.0"));
+  CHECK_ALL(codexModelsCustom.Supported,
+            StrView_EqCStr(
+                codexModelsCustom.Url,
+                "https://chatgpt.com/backend-api/codex/models?client_version=0.185.0"));
+
+  ProviderModelList codexList = {};
+  CHECK(adapter->ParseModels(
+      &a, SVL("openai-codex"), SVL("https://chatgpt.com/backend-api"),
+      SVL("{\"models\":["
+          "{\"slug\":\"gpt-6.1\",\"display_name\":\"GPT-6.1\",\"visibility\":\"list\","
+          "\"priority\":1,\"context_window\":500000,\"input_modalities\":[\"text\",\"image\"],"
+          "\"supported_reasoning_levels\":[{\"effort\":\"low\"},{\"effort\":\"high\"}],"
+          "\"default_reasoning_level\":\"high\"},"
+          "{\"slug\":\"gpt-text-only\",\"display_name\":\"Text Only\",\"visibility\":\"list\","
+          "\"priority\":2,\"input_modalities\":[\"text\"]},"
+          "{\"slug\":\"hidden-model\",\"visibility\":\"hide\",\"priority\":0}"
+          "]}"),
+      &codexList));
+  CHECK(codexList.Count == 2);
+  if (codexList.Count == 2) {
+    CHECK_ALL(StrView_EqCStr(codexList.Models[0].Id, "gpt-6.1"),
+              codexList.Models[0].ContextWindow == 500000,
+              codexList.Models[0].Vision == ModelVision::Supported,
+              codexList.Models[0].DefaultEffort == ModelEffort::High,
+              StrView_EqCStr(codexList.Models[1].Id, "gpt-text-only"),
+              codexList.Models[1].Vision == ModelVision::Unsupported);
+  }
   ArenaRelease(&a);
 }
 
@@ -418,6 +456,11 @@ void TestAnthropicAdapter() {
         StrView_EqCStr(c.ToolArgsJson, "{\"command\":\"ls\"}")) sawTool = true;
   }
   CHECK_ALL(sawThink, sawTool);
+  WireModelsRequest anthModels = adapter->BuildModelsRequest(
+      &a, SVL("anthropic"), SVL("https://api.anthropic.com"), &auth, {});
+  CHECK_ALL(anthModels.Supported,
+            StrView_EqCStr(anthModels.Url,
+                           "https://api.anthropic.com/v1/models?limit=100"));
   ArenaRelease(&a);
 }
 
@@ -475,6 +518,14 @@ void TestGeminiAdapter() {
         StrView_Contains(c.ToolArgsJson, "whoami")) sawTool = true;
   }
   CHECK_ALL(sawThink, sawTool);
+
+  WireModelsRequest gemModels = adapter->BuildModelsRequest(
+      &a, SVL("google"), SVL("https://generativelanguage.googleapis.com/v1beta"),
+      &auth, {});
+  CHECK_ALL(gemModels.Supported,
+            StrView_EqCStr(
+                gemModels.Url,
+                "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"));
 
   ProviderModelList list = {};
   CHECK(adapter->ParseModels(

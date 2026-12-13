@@ -1,10 +1,57 @@
 #include "llm/client.h"
 
+#include "base/config_file.h"
 #include "base/thread.h"
+#include "json/json.h"
 #include "llm/sse.h"
 #include "llm/wire/wire.h"
+#include "tools/fs.h"
 
 namespace {
+
+constexpr u64 CODEX_VERSION_CACHE_TTL_MS = 24ull * 60ull * 60ull * 1000ull;
+
+bool ParseCodexSemver(StrView s, u32 out[3]) {
+  if (!s.Length || s.Length > 32) return false;
+  u32 part = 0;
+  u32 value = 0;
+  u32 digits = 0;
+  for (u32 i = 0; i < s.Length; i++) {
+    char c = s.Data[i];
+    if (c >= '0' && c <= '9') {
+      value = value * 10u + (u32)(c - '0');
+      if (value > 999999u) return false;
+      digits++;
+    } else if (c == '.') {
+      if (!digits || part >= 2) return false;
+      out[part++] = value;
+      value = 0;
+      digits = 0;
+    } else {
+      return false;
+    }
+  }
+  if (!digits || part != 2) return false;
+  out[2] = value;
+  return true;
+}
+
+bool IsNewerSemver(const u32 a[3], const u32 b[3]) {
+  for (u32 i = 0; i < 3; i++) {
+    if (a[i] != b[i]) return a[i] > b[i];
+  }
+  return false;
+}
+
+StrView CodexVersionCachePath(Arena* arena, StrView dataRoot) {
+  StrBuf path = StrBuf_Make(arena, dataRoot.Length + 40);
+  StrBuf_Append(&path, dataRoot);
+  if (path.Length && path.Data[path.Length - 1] != '/' &&
+      path.Data[path.Length - 1] != '\\')
+    StrBuf_AppendChar(&path, '/');
+  StrBuf_AppendCStr(&path, "models/codex-client-version.json");
+  return StrBuf_View(&path);
+}
 
 u32 MergeHeaders(Arena* arena, const WireHeader* base, u32 baseCount,
                  const ProviderHeader* extra, u32 extraCount,
@@ -307,6 +354,90 @@ bool LlmClient_Stream(LlmClient* client, Arena* arena, const Model* model,
   return false;
 }
 
+StrView LlmClient_ResolveCodexClientVersion(Arena* arena, StrView dataRoot,
+                                            LlmFetchFn fetchFn,
+                                            void* fetchUser,
+                                            volatile i32* abort) {
+  StrView floor = SV(WIRE_CODEX_CLIENT_VERSION);
+  if (!arena) return floor;
+
+  Arena scratch = ArenaCreate((usize)1 << 20);
+  StrView bestVer = floor;
+  u32 bestParts[3] = {};
+  ParseCodexSemver(floor, bestParts);
+
+  u64 nowMs = NowMillis();
+  StrView cachePath = {};
+  if (dataRoot.Length) {
+    cachePath = CodexVersionCachePath(&scratch, dataRoot);
+    StrView text = {};
+    if (ConfigFile_ReadAll(&scratch, cachePath, &text) ==
+        ConfigFileReadResult::Success) {
+      JsonValue* root = Json_ParseCopy(&scratch, text);
+      StrView cachedVer = Json_GetStr(root, "version");
+      u32 cachedParts[3] = {};
+      if (ParseCodexSemver(cachedVer, cachedParts)) {
+        if (IsNewerSemver(cachedParts, bestParts)) {
+          bestVer = cachedVer;
+          bestParts[0] = cachedParts[0];
+          bestParts[1] = cachedParts[1];
+          bestParts[2] = cachedParts[2];
+        }
+        JsonValue* checked = Json_Get(root, "checkedAtMs");
+        if (checked && checked->Kind == JsonKind::Number &&
+            checked->Number >= 0.0) {
+          u64 checkedAtMs = (u64)checked->Number;
+          if (nowMs >= checkedAtMs &&
+              (nowMs - checkedAtMs) < CODEX_VERSION_CACHE_TTL_MS) {
+            StrView result = StrView_Dup(arena, bestVer);
+            ArenaRelease(&scratch);
+            return result;
+          }
+        }
+      }
+    }
+  }
+
+  if (!(abort && Atomic_LoadI32(abort))) {
+    HttpHeader hdr = {SVL("accept"), SVL("application/json")};
+    HttpRequest req = {};
+    req.Method = SVL("GET");
+    req.Url = SVL("https://registry.npmjs.org/@openai/codex/latest");
+    req.Headers = &hdr;
+    req.HeaderCount = 1;
+    req.TimeoutMs = 3000;
+    req.MaxResponseBytes = 256 * 1024;
+    req.Isolated = true;
+
+    HttpResponse resp = fetchFn ? fetchFn(fetchUser, &scratch, &req, abort)
+                                : Http_Fetch(&scratch, &req, abort);
+    if (resp.Status >= 200 && resp.Status < 300 && resp.Body.Length) {
+      JsonValue* root = Json_ParseCopy(&scratch, resp.Body);
+      StrView fetchedVer = Json_GetStr(root, "version");
+      u32 fetchedParts[3] = {};
+      if (ParseCodexSemver(fetchedVer, fetchedParts)) {
+        if (IsNewerSemver(fetchedParts, bestParts)) {
+          bestVer = fetchedVer;
+        }
+        if (cachePath.Length) {
+          StrBuf json = StrBuf_Make(&scratch, 96);
+          StrBuf_AppendCStr(&json, "{\"version\":");
+          Json_WriteString(&json, bestVer);
+          StrBuf_AppendCStr(&json, ",\"checkedAtMs\":");
+          StrBuf_AppendU64(&json, nowMs);
+          StrBuf_AppendCStr(&json, "}\n");
+          Fs_MkdirP(&scratch, Fs_Parent(cachePath));
+          ConfigFile_WriteAtomic(&scratch, cachePath, StrBuf_View(&json));
+        }
+      }
+    }
+  }
+
+  StrView result = StrView_Dup(arena, bestVer);
+  ArenaRelease(&scratch);
+  return result;
+}
+
 ProviderModelList LlmClient_ListModels(Arena* arena, const LlmClient* client,
                                        volatile i32* abort) {
   ProviderModelList list = {};
@@ -327,7 +458,8 @@ ProviderModelList LlmClient_ListModels(Arena* arena, const LlmClient* client,
   for (u32 attempt = 0; attempt < 2; attempt++) {
     Arena scratch = ArenaCreate((usize)4 << 20);
     WireModelsRequest wireReq = adapter->BuildModelsRequest(
-        &scratch, client->ProviderId, client->BaseUrl, &auth);
+        &scratch, client->ProviderId, client->BaseUrl, &auth,
+        client->CodexClientVersion);
     if (!wireReq.Supported || !wireReq.Url.Length) {
       ArenaRelease(&scratch);
       list.Status = ProviderModelListStatus::Unavailable;

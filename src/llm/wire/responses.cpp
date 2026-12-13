@@ -522,7 +522,8 @@ WireStreamParser Responses_BeginStream(Arena* arena, const Model*,
 WireModelsRequest Responses_BuildModelsRequest(Arena* arena,
                                                StrView providerId,
                                                StrView baseUrl,
-                                               const ProviderAuth* auth) {
+                                               const ProviderAuth* auth,
+                                               StrView clientVersion) {
   WireModelsRequest req = {};
   bool codex = IsCodexEndpoint(providerId, baseUrl);
   if (codex && (!auth || !auth->AccountId.Length)) {
@@ -531,9 +532,11 @@ WireModelsRequest Responses_BuildModelsRequest(Arena* arena,
   }
   req.Supported = true;
   if (codex) {
-    StrBuf path = StrBuf_Make(arena, 64);
+    StrView ver = clientVersion.Length ? clientVersion
+                                       : SV(WIRE_CODEX_CLIENT_VERSION);
+    StrBuf path = StrBuf_Make(arena, ver.Length + 32);
     StrBuf_AppendCStr(&path, "models?client_version=");
-    StrBuf_AppendCStr(&path, WIRE_CODEX_CLIENT_VERSION);
+    StrBuf_Append(&path, ver);
     req.Url = Wire_CodexUrl(arena, baseUrl, StrBuf_CStr(&path));
   } else {
     req.Url = Wire_VersionedUrl(arena, baseUrl, "models");
@@ -583,6 +586,12 @@ bool Responses_ParseModels(Arena* arena, StrView providerId, StrView baseUrl,
         arena, slug, Json_GetStr(value, "display_name"), providerId, baseUrl,
         WireApi::OpenAIResponses);
     model.ContextWindow = Wire_JsonU32(value, "context_window");
+    JsonValue* inMod = Json_Get(value, "input_modalities");
+    if (Json_IsArray(inMod)) {
+      model.Vision = Wire_JsonArrayHasString(inMod, "image")
+                         ? ModelVision::Supported
+                         : ModelVision::Unsupported;
+    }
     JsonValue* levels = Json_Get(value, "supported_reasoning_levels");
     if (Json_IsArray(levels)) {
       for (u32 l = 0; l < levels->Count; l++) {

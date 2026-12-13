@@ -324,10 +324,24 @@ RuntimeModelChoice ChooseModelForProvider(InteractiveRuntime* rt,
     LlmClient client = {};
     StrView baseUrl = Catalog_ResolveBaseUrl(&scratch, provider);
     LlmClient_Init(&client, provider, baseUrl, auth);
+    UnauthorizedRefreshCtx refreshCtx = {rt->Auth, provider};
+    if (rt->Auth) {
+      client.OnUnauthorized.User = &refreshCtx;
+      client.OnUnauthorized.Refresh = RefreshOnUnauthorized;
+    }
+    bool codex = provider->Api == WireApi::OpenAIResponses &&
+                 (provider->AuthKind == ProviderAuthKind::OAuthChatGpt ||
+                  StrView_EqCStr(provider->Id, "openai-codex") ||
+                  StrView_ContainsInsensitiveAscii(
+                      baseUrl, SVL("chatgpt.com/backend-api")));
+    if (codex) {
+      client.CodexClientVersion = LlmClient_ResolveCodexClientVersion(
+          &scratch, rt->AgentDirectory, nullptr, nullptr, abort);
+    }
     live = LlmClient_ListModels(&scratch, &client, abort);
     if (live.Status == ProviderModelListStatus::Success && live.Count) {
-      Catalog_UpsertModels(rt->ModelCatalog, provider->Id, live.Models,
-                           live.Count);
+      Catalog_ApplyLiveModels(rt->ModelCatalog, provider->Id, live.Models,
+                              live.Count);
       if (rt->AgentDirectory.Length)
         Catalog_SaveProviderCache(rt->AgentDirectory, provider->Id, live.Models,
                                   live.Count);

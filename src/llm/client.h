@@ -28,6 +28,7 @@ struct LlmClient {
   const HttpRetryDeps* RetryDeps;
   LlmFetchFn FetchFn;
   void* FetchUser;
+  StrView CodexClientVersion;
 };
 
 void LlmClient_Init(LlmClient* client, const ProviderEntry* provider,
@@ -37,6 +38,11 @@ Provider LlmClient_MakeProvider(LlmClient* client);
 bool LlmClient_Stream(LlmClient* client, Arena* arena, const Model* model,
                       const LlmContext* ctx, const StreamOptions* opts,
                       StreamSink sink, Message* out);
+
+StrView LlmClient_ResolveCodexClientVersion(Arena* arena, StrView dataRoot,
+                                            LlmFetchFn fetchFn,
+                                            void* fetchUser,
+                                            volatile i32* abort);
 
 ProviderModelList LlmClient_ListModels(Arena* arena, const LlmClient* client,
                                        volatile i32* abort);

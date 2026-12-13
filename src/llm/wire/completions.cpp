@@ -451,7 +451,8 @@ WireStreamParser Completions_BeginStream(Arena* arena, const Model*,
 
 WireModelsRequest Completions_BuildModelsRequest(Arena* arena, StrView,
                                                  StrView baseUrl,
-                                                 const ProviderAuth* auth) {
+                                                 const ProviderAuth* auth,
+                                                 StrView) {
   WireModelsRequest req = {};
   req.Supported = true;
   req.Url = Wire_VersionedUrl(arena, baseUrl, "models");

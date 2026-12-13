@@ -43,45 +43,85 @@ ProviderEntry* EnsureProvider(Catalog* catalog, StrView id) {
   return Array_Push(&catalog->Providers, entry);
 }
 
+Model MergeModel(Arena* arena, const ProviderEntry* provider,
+                 const Model* existing, const Model& incoming,
+                 bool preferIncoming) {
+  Model base = existing ? *existing : Model{};
+  const Model& primary = preferIncoming ? incoming : base;
+  const Model& secondary = preferIncoming ? base : incoming;
+  auto ownStr = [&](StrView s, const Model& src) {
+    return (&src == &base && existing) ? s : Dup(arena, s);
+  };
+
+  Model merged = {};
+  merged.Id = existing ? existing->Id : Dup(arena, incoming.Id);
+  merged.Provider = provider->Id;
+
+  bool primaryPretty =
+      primary.Name.Length && !StrView_Eq(primary.Name, merged.Id);
+  bool secondaryPretty =
+      secondary.Name.Length && !StrView_Eq(secondary.Name, merged.Id);
+  if (primaryPretty)
+    merged.Name = ownStr(primary.Name, primary);
+  else if (secondaryPretty)
+    merged.Name = ownStr(secondary.Name, secondary);
+  else
+    merged.Name = merged.Id;
+
+  merged.Api = primary.Api != WireApi::None
+                   ? primary.Api
+                   : (secondary.Api != WireApi::None ? secondary.Api
+                                                     : provider->Api);
+  merged.BaseUrl = primary.BaseUrl.Length
+                       ? ownStr(primary.BaseUrl, primary)
+                       : (secondary.BaseUrl.Length
+                              ? ownStr(secondary.BaseUrl, secondary)
+                              : provider->BaseUrl);
+  merged.ContextWindow =
+      primary.ContextWindow ? primary.ContextWindow : secondary.ContextWindow;
+  merged.MaxTokens =
+      primary.MaxTokens ? primary.MaxTokens : secondary.MaxTokens;
+  if (primary.EffortMask) {
+    merged.EffortMask = primary.EffortMask;
+    merged.DefaultEffort = primary.DefaultEffort;
+    merged.Reasoning = true;
+  } else if (secondary.EffortMask) {
+    merged.EffortMask = secondary.EffortMask;
+    merged.DefaultEffort = secondary.DefaultEffort;
+    merged.Reasoning = true;
+  } else {
+    merged.Reasoning = primary.Reasoning || secondary.Reasoning;
+  }
+  merged.Vision = primary.Vision != ModelVision::Unknown ? primary.Vision
+                                                         : secondary.Vision;
+
+  const Model* ctxSrc = nullptr;
+  if (primary.ContextWindowOptionCount &&
+      Model_SupportsContextWindow(&primary, merged.ContextWindow))
+    ctxSrc = &primary;
+  else if (secondary.ContextWindowOptionCount &&
+           Model_SupportsContextWindow(&secondary, merged.ContextWindow))
+    ctxSrc = &secondary;
+  if (ctxSrc) {
+    merged.ContextWindowOptionCount = ctxSrc->ContextWindowOptionCount;
+    for (u32 i = 0; i < ctxSrc->ContextWindowOptionCount; i++)
+      merged.ContextWindowOptions[i] = ctxSrc->ContextWindowOptions[i];
+  }
+  return merged;
+}
+
 void UpsertModel(Catalog* catalog, ProviderEntry* provider, const Model& incoming,
                  bool overwriteExisting) {
   for (u32 i = 0; i < provider->Models.Count; i++) {
     if (StrView_Eq(provider->Models.Data[i].Id, incoming.Id)) {
-      if (overwriteExisting) {
-        Model merged = incoming;
-        if (!merged.Provider.Length) merged.Provider = provider->Id;
-        if (merged.Api == WireApi::None) merged.Api = provider->Api;
-        if (!merged.BaseUrl.Length) merged.BaseUrl = provider->BaseUrl;
-        if (!merged.Name.Length) merged.Name = merged.Id;
-        provider->Models.Data[i] = merged;
-      } else {
-        Model* dst = &provider->Models.Data[i];
-        if (!dst->ContextWindow && incoming.ContextWindow)
-          dst->ContextWindow = incoming.ContextWindow;
-        if (!dst->MaxTokens && incoming.MaxTokens)
-          dst->MaxTokens = incoming.MaxTokens;
-        if (!dst->EffortMask && incoming.EffortMask) {
-          dst->EffortMask = incoming.EffortMask;
-          dst->DefaultEffort = incoming.DefaultEffort;
-        }
-        if (!dst->Reasoning && incoming.Reasoning) dst->Reasoning = true;
-        if (dst->Vision == ModelVision::Unknown &&
-            incoming.Vision != ModelVision::Unknown)
-          dst->Vision = incoming.Vision;
-      }
+      provider->Models.Data[i] = MergeModel(
+          catalog->Mem, provider, &provider->Models.Data[i], incoming,
+          overwriteExisting);
       return;
     }
   }
-  Model copy = incoming;
-  copy.Id = Dup(catalog->Mem, incoming.Id);
-  copy.Name = Dup(catalog->Mem, incoming.Name.Length ? incoming.Name : incoming.Id);
-  copy.Provider = provider->Id;
-  if (copy.Api == WireApi::None) copy.Api = provider->Api;
-  if (incoming.BaseUrl.Length)
-    copy.BaseUrl = Dup(catalog->Mem, incoming.BaseUrl);
-  else
-    copy.BaseUrl = provider->BaseUrl;
-  Array_Push(&provider->Models, copy);
+  Array_Push(&provider->Models,
+             MergeModel(catalog->Mem, provider, nullptr, incoming, true));
 }
 
 void AddBuiltinProvider(Catalog* catalog, const char* id, const char* name,
@@ -753,13 +793,33 @@ const Model* Catalog_FindModelInProvider(const ProviderEntry* provider,
   return nullptr;
 }
 
-void Catalog_UpsertModels(Catalog* catalog, StrView providerId,
-                          const Model* models, u32 count) {
+void Catalog_ApplyLiveModels(Catalog* catalog, StrView providerId,
+                             Model* models, u32 count) {
   if (!catalog || !models || !count) return;
   ProviderEntry* provider = Catalog_FindProviderMut(catalog, providerId);
   if (!provider) return;
+
+  bool preferIncoming = !provider->Configured;
+  if (!provider->Configured) {
+    Array<Model> replaced = Array_Make<Model>(catalog->Mem, count);
+    for (u32 i = 0; i < count; i++) {
+      const Model* existing =
+          Catalog_FindModelInProvider(provider, models[i].Id);
+      Model merged =
+          MergeModel(catalog->Mem, provider, existing, models[i], true);
+      models[i] = merged;
+      Array_Push(&replaced, merged);
+    }
+    provider->Models = replaced;
+    return;
+  }
+
   for (u32 i = 0; i < count; i++) {
-    UpsertModel(catalog, provider, models[i], !provider->Configured);
+    const Model* existing = Catalog_FindModelInProvider(provider, models[i].Id);
+    Model merged = MergeModel(catalog->Mem, provider, existing, models[i],
+                              preferIncoming);
+    models[i] = merged;
+    UpsertModel(catalog, provider, merged, preferIncoming);
   }
 }
 

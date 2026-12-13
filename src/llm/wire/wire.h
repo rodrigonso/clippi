@@ -3,7 +3,7 @@
 #include "base/str.h"
 #include "llm/types.h"
 
-static constexpr const char* WIRE_CODEX_CLIENT_VERSION = "0.101.0";
+static constexpr const char* WIRE_CODEX_CLIENT_VERSION = "0.177.3";
 
 struct WireHeader {
   StrView Name;
@@ -51,7 +51,8 @@ struct WireAdapter {
                                   Message* message, StreamSink sink);
   WireModelsRequest (*BuildModelsRequest)(Arena* arena, StrView providerId,
                                           StrView baseUrl,
-                                          const ProviderAuth* auth);
+                                          const ProviderAuth* auth,
+                                          StrView clientVersion);
   bool (*ParseModels)(Arena* arena, StrView providerId, StrView baseUrl,
                       StrView responseBody, ProviderModelList* out);
 };

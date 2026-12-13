@@ -507,10 +507,11 @@ WireStreamParser Anthropic_BeginStream(Arena* arena, const Model*,
 
 WireModelsRequest Anthropic_BuildModelsRequest(Arena* arena, StrView,
                                                StrView baseUrl,
-                                               const ProviderAuth* auth) {
+                                               const ProviderAuth* auth,
+                                               StrView) {
   WireModelsRequest req = {};
   req.Supported = true;
-  req.Url = Wire_VersionedUrl(arena, baseUrl, "models");
+  req.Url = Wire_VersionedUrl(arena, baseUrl, "models?limit=100");
   req.Headers = ArenaPushArray(arena, WireHeader, 6);
   req.HeaderCount = BuildAnthropicHeaders(arena, req.Headers, false, auth);
   return req;

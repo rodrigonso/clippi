@@ -384,10 +384,11 @@ WireStreamParser Gemini_BeginStream(Arena* arena, const Model*,
 
 WireModelsRequest Gemini_BuildModelsRequest(Arena* arena, StrView,
                                             StrView baseUrl,
-                                            const ProviderAuth* auth) {
+                                            const ProviderAuth* auth,
+                                            StrView) {
   WireModelsRequest req = {};
   req.Supported = true;
-  req.Url = GeminiUrl(arena, baseUrl, SVL("/models"));
+  req.Url = GeminiUrl(arena, baseUrl, SVL("/models?pageSize=1000"));
   WireHeader* headers = ArenaPushArray(arena, WireHeader, 4);
   u32 hc = 0;
   headers[hc++] = {SVL("accept"), SVL("application/json")};

@@ -11,7 +11,9 @@
 #include "check.h"
 #include "llm/catalog.h"
 #include "llm/client.h"
+#include "llm/wire/wire.h"
 #include "tools/exec.h"
+#include "tools/fs.h"
 
 namespace {
 
@@ -385,6 +387,117 @@ void TestLargeImageRequest() {
   ArenaRelease(&a);
 }
 
+void TestCodexClientVersionResolutionAndListModels401() {
+  Arena a = ArenaCreate();
+  const char* root = "clippi_codex_version_cache_test";
+  Fs_RemoveTree(&a, SV(root));
+
+  struct NpmFetchState {
+    u32 Calls;
+    i32 Status;
+    StrView Body;
+  } npm = {0, 200, SVL("{\"version\":\"0.199.2\"}")};
+
+  auto fakeNpm = [](void* user, Arena* arena, const HttpRequest* req,
+                    volatile i32*) -> HttpResponse {
+    NpmFetchState* st = (NpmFetchState*)user;
+    st->Calls++;
+    HttpResponse resp = {};
+    if (StrView_EqCStr(req->Url, "https://registry.npmjs.org/@openai/codex/latest")) {
+      resp.Status = st->Status;
+      resp.Body = StrView_Dup(arena, st->Body);
+    }
+    return resp;
+  };
+
+  StrView v1 = LlmClient_ResolveCodexClientVersion(&a, SV(root), fakeNpm, &npm, nullptr);
+  CHECK_ALL(StrView_EqCStr(v1, "0.199.2"), npm.Calls == 1);
+
+  npm.Body = SVL("{\"version\":\"0.250.0\"}");
+  StrView v2 = LlmClient_ResolveCodexClientVersion(&a, SV(root), fakeNpm, &npm, nullptr);
+  CHECK_ALL(StrView_EqCStr(v2, "0.199.2"), npm.Calls == 1);
+
+  Fs_RemoveTree(&a, SV(root));
+  npm.Calls = 0;
+  npm.Status = 500;
+  npm.Body = {};
+  StrView fallback =
+      LlmClient_ResolveCodexClientVersion(&a, SV(root), fakeNpm, &npm, nullptr);
+  CHECK_ALL(StrView_EqCStr(fallback, WIRE_CODEX_CLIENT_VERSION), npm.Calls == 1);
+
+  npm.Calls = 0;
+  npm.Status = 200;
+  npm.Body = SVL("{\"version\":\"0.100.0\"}");
+  StrView floorWins =
+      LlmClient_ResolveCodexClientVersion(&a, SV(root), fakeNpm, &npm, nullptr);
+  CHECK_ALL(StrView_EqCStr(floorWins, WIRE_CODEX_CLIENT_VERSION), npm.Calls == 1);
+
+  struct CodexModelsState {
+    Arena* Mem;
+    u32 Calls;
+    StrView LastUrl;
+    StrView LastAuth;
+  } codexSt = {&a, 0, {}, {}};
+
+  auto fakeCodexModels = [](void* user, Arena* arena, const HttpRequest* req,
+                            volatile i32*) -> HttpResponse {
+    CodexModelsState* st = (CodexModelsState*)user;
+    st->Calls++;
+    st->LastUrl = StrView_Dup(st->Mem, req->Url);
+    for (u32 i = 0; i < req->HeaderCount; i++) {
+      if (StrView_EqInsensitiveAscii(req->Headers[i].Name, SVL("authorization")))
+        st->LastAuth = StrView_Dup(st->Mem, req->Headers[i].Value);
+    }
+    HttpResponse resp = {};
+    if (st->Calls == 1) {
+      resp.Status = 401;
+      resp.Body = StrView_Dup(arena, SVL("{\"error\":{\"message\":\"expired\"}}"));
+    } else {
+      resp.Status = 200;
+      resp.Body = StrView_Dup(
+          arena, SVL("{\"models\":[{\"slug\":\"gpt-6.1\",\"display_name\":\"GPT-6.1\","
+                     "\"visibility\":\"list\",\"priority\":1}]}"));
+    }
+    return resp;
+  };
+
+  u32 refreshCalls = 0;
+  auto refreshWithAccount = [](void* user, Arena* arena, ProviderAuth* outAuth,
+                               StrView*) -> bool {
+    u32* calls = (u32*)user;
+    (*calls)++;
+    outAuth->Token = StrView_Dup(arena, SVL("fresh-codex-token"));
+    outAuth->AccountId = StrView_Dup(arena, SVL("acct-9"));
+    return true;
+  };
+
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+  const ProviderEntry* codex = Catalog_FindProvider(&catalog, SVL("openai-codex"));
+  CHECK(codex != nullptr);
+
+  LlmClient client = {};
+  LlmClient_Init(&client, codex, SVL("https://chatgpt.com/backend-api"),
+                 {SVL("stale-token"), SVL("acct-9")});
+  client.CodexClientVersion = SVL("0.199.2");
+  client.FetchFn = fakeCodexModels;
+  client.FetchUser = &codexSt;
+  client.OnUnauthorized = {&refreshCalls, refreshWithAccount};
+
+  ProviderModelList listed = LlmClient_ListModels(&a, &client, nullptr);
+  CHECK_ALL(listed.Status == ProviderModelListStatus::Success,
+            listed.Count == 1,
+            codexSt.Calls == 2,
+            refreshCalls == 1,
+            StrView_EqCStr(
+                codexSt.LastUrl,
+                "https://chatgpt.com/backend-api/codex/models?client_version=0.199.2"),
+            StrView_EqCStr(codexSt.LastAuth, "Bearer fresh-codex-token"));
+
+  Fs_RemoveTree(&a, SV(root));
+  ArenaRelease(&a);
+}
+
 }
 
 void TestLlmClient() {
@@ -393,4 +506,5 @@ void TestLlmClient() {
   TestSecretsRedactionAndEnvScrub();
   TestCodexDeviceCodeParsers();
   TestLargeImageRequest();
+  TestCodexClientVersionResolutionAndListModels401();
 }

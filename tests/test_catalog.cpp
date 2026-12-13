@@ -274,6 +274,69 @@ void TestProviderCacheRoundTrip() {
   ArenaRelease(&a);
 }
 
+void TestApplyLiveModelsPreservesCapabilitiesAndPrunes() {
+  Arena a = ArenaCreate();
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+
+  Model liveOpenAI[2] = {};
+  liveOpenAI[0].Id = SVL("gpt-5.4");
+  liveOpenAI[0].Name = SVL("gpt-5.4");
+  liveOpenAI[0].Provider = SVL("openai");
+  liveOpenAI[0].Api = WireApi::OpenAIResponses;
+
+  liveOpenAI[1].Id = SVL("gpt-6-new");
+  liveOpenAI[1].Name = SVL("GPT-6 New");
+  liveOpenAI[1].Provider = SVL("openai");
+  liveOpenAI[1].Api = WireApi::OpenAIResponses;
+  liveOpenAI[1].ContextWindow = 500000;
+
+  Catalog_ApplyLiveModels(&catalog, SVL("openai"), liveOpenAI, 2);
+
+  CHECK_ALL(StrView_EqCStr(liveOpenAI[0].Name, "GPT-5.4"),
+            liveOpenAI[0].ContextWindow == 1050000,
+            liveOpenAI[0].MaxTokens == 128000,
+            liveOpenAI[0].Reasoning,
+            liveOpenAI[0].EffortMask != 0,
+            liveOpenAI[0].DefaultEffort == ModelEffort::Medium,
+            liveOpenAI[0].Vision == ModelVision::Supported);
+
+  const ProviderEntry* openai = Catalog_FindProvider(&catalog, SVL("openai"));
+  CHECK(openai != nullptr && openai->Models.Count == 2);
+  if (openai) {
+    CHECK_ALL(Catalog_FindModelInProvider(openai, SVL("gpt-5.4")) != nullptr,
+              Catalog_FindModelInProvider(openai, SVL("gpt-6-new")) != nullptr,
+              Catalog_FindModelInProvider(openai, SVL("gpt-4.1")) == nullptr);
+  }
+
+  StrBuf err = StrBuf_Make(&a, 128);
+  JsonValue* customCfg = Json_Parse(
+      &a, SVL("{\"vllm\":{\"api\":\"openai-completions\","
+              "\"baseUrl\":\"http://127.0.0.1:8000/v1\",\"auth\":\"none\","
+              "\"models\":[{\"id\":\"pinned-model\",\"contextWindow\":65536}]}}"));
+  CHECK(customCfg != nullptr &&
+        Catalog_LoadSettingsProviders(&catalog, customCfg, &err));
+
+  Model liveVllm[2] = {};
+  liveVllm[0].Id = SVL("pinned-model");
+  liveVllm[0].Name = SVL("pinned-model");
+  liveVllm[0].Provider = SVL("vllm");
+  liveVllm[0].Api = WireApi::OpenAICompletions;
+  liveVllm[0].ContextWindow = 32768;
+
+  liveVllm[1].Id = SVL("served-model");
+  liveVllm[1].Name = SVL("served-model");
+  liveVllm[1].Provider = SVL("vllm");
+  liveVllm[1].Api = WireApi::OpenAICompletions;
+
+  Catalog_ApplyLiveModels(&catalog, SVL("vllm"), liveVllm, 2);
+  const ProviderEntry* vllm = Catalog_FindProvider(&catalog, SVL("vllm"));
+  CHECK(vllm != nullptr && vllm->Models.Count == 2);
+  CHECK(liveVllm[0].ContextWindow == 65536);
+
+  ArenaRelease(&a);
+}
+
 }
 
 void TestCatalog() {
@@ -282,4 +345,5 @@ void TestCatalog() {
   TestModelsDevOverlay();
   TestSettingsProvidersAndValidation();
   TestProviderCacheRoundTrip();
+  TestApplyLiveModelsPreservesCapabilitiesAndPrunes();
 }

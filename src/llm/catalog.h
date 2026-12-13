@@ -61,8 +61,8 @@ bool Catalog_LoadSettingsProviders(Catalog* catalog, const JsonValue* providersO
 const ProviderEntry* Catalog_FindProvider(const Catalog* catalog, StrView id);
 ProviderEntry* Catalog_FindProviderMut(Catalog* catalog, StrView id);
 const Model* Catalog_FindModelInProvider(const ProviderEntry* provider, StrView modelId);
-void Catalog_UpsertModels(Catalog* catalog, StrView providerId,
-                          const Model* models, u32 count);
+void Catalog_ApplyLiveModels(Catalog* catalog, StrView providerId,
+                             Model* models, u32 count);
 
 StrView Catalog_ResolveBaseUrl(Arena* arena, const ProviderEntry* provider,
                                const Model* model = nullptr);
