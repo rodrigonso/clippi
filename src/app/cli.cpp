@@ -259,6 +259,10 @@ CliParseStatus Cli_ParseArgs(Arena* arena, int argc, char** argv,
       out->NoMemory = true;
     } else if (strcmp(arg, "--dream") == 0) {
       out->Dream = true;
+    } else if (strcmp(arg, "--trajectory") == 0) {
+      if (i + 1 >= argc || !argv[i + 1][0])
+        return FailMsg(error, "error: --trajectory requires a file path");
+      out->TrajectoryPath = argv[++i];
     } else if (strcmp(arg, "-c") == 0 || strcmp(arg, "--continue") == 0) {
       out->ContinueSession = true;
     } else if (strcmp(arg, "-r") == 0 || strcmp(arg, "--resume") == 0) {

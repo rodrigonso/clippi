@@ -47,6 +47,7 @@ struct CliOptions {
   u32 MaxTurnsOverride;
   bool NoMemory;
   bool Dream;
+  const char* TrajectoryPath;
 };
 
 CliParseStatus Cli_ParseArgs(Arena* arena, int argc, char** argv,

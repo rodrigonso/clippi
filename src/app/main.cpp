@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "agent/harness.h"
+#include "app/atif.h"
 #include "app/auth_flow.h"
 #include "app/cli.h"
 #include "app/command.h"
@@ -191,6 +192,7 @@ static void PrintHelp() {
       "  -na, --no-approve Do not trust project prompt resources for this run\n"
       "  --no-memory       Turn the memory wiki off for this run (also\n"
       "                    CLIPPI_NO_MEMORY=1)\n"
+      "  --trajectory PATH Write an ATIF v1.6 trajectory JSON file as the run progresses\n"
       "  --dream           Consolidate this repository's memory wiki and exit\n"
       "  --logout PROV     Remove stored credentials for a provider\n"
       "  --version         Print the version and exit\n"
@@ -1079,6 +1081,13 @@ int main(int argc, char** argv) {
   runtime.FreehandContext = &freehandContext;
   extension = HookExtension_Make(&hookExtension);
   AppExtensions_Add(&extensions, &extension);
+  AtifExtension atif = {};
+  if (cli.TrajectoryPath) {
+    AtifExtension_Init(&atif, SV(cli.TrajectoryPath), SVL(CLIPPI_VERSION),
+                       model.Id);
+    extension = AtifExtension_Make(&atif);
+    AppExtensions_Add(&extensions, &extension);
+  }
   runtime.MemoryEnabled = selected.Settings.Memory;
   runtime.DreamModel = selected.Settings.DreamModel;
   runtime.HasCacheIdleMinutes = selected.Settings.HasCacheIdleMinutes;

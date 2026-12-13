@@ -24,6 +24,7 @@ cli|app|TestApp|test_app|TagDefault|app runtime, session keys, trust menu
 cli|hooks|TestHooks|test_hooks|TagDefault|external lifecycle hooks
 cli|prompt_context|TestPromptContext|test_prompt_context|TagDefault|system prompt and project context
 cli|freehand_context|TestFreehandContext|test_freehand_context|TagDefault|editable context.json and resource meter
+cli|atif|TestAtif|test_atif|TagDefault|ATIF trajectory export
 cli|memory|TestMemory|test_memory|TagDefault|cross-session memory, extension, and dreaming
 cli|prompt_templates|TestPromptTemplates|test_prompt_templates|TagDefault|user-defined slash command templates
 cli|project_trust|TestProjectTrust|test_project_trust|TagDefault|hierarchical project trust

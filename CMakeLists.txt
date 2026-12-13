@@ -195,6 +195,7 @@ if(CLIPPI_BUILD_CLI)
     src/tools/ask_user.cpp
     src/tools/persistent_shell.cpp
     src/tools/shell.cpp
+    src/app/atif.cpp
     src/app/auth_flow.cpp
     src/app/cli.cpp
     src/app/update.cpp

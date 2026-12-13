@@ -20,6 +20,7 @@ clippi -t shell | -xt ask_user | --no-tools # tool selection (-nt wins)
 clippi --max-turns 25                       # prompt to continue every N turns (0: unlimited)
 clippi --approve | --no-approve             # one-run project trust override
 clippi --no-memory | --dream                # disable memory or run consolidation
+clippi --trajectory PATH                    # write incremental ATIF v1.6 trajectory JSON
 clippi --logout PROVIDER | upgrade          # remove credentials or self-update
 ```
 
