@@ -48,6 +48,14 @@ void Feed(Tui* t, const char* s) {
   Tui_FeedInput(t, s, n);
 }
 
+StrView DragAndCopy(Tui* t, u32 x1, u32 y1, u32 x2, u32 y2) {
+  char seq[64];
+  snprintf(seq, sizeof(seq), "\x1b[<0;%u;%uM\x1b[<32;%u;%uM\x1b[<0;%u;%um\x03",
+           x1, y1, x2, y2, x2, y2);
+  Feed(t, seq);
+  return StrBuf_View(&t->ClipboardRaw);
+}
+
 bool MemoryContains(const void* memory, usize size, StrView needle) {
   if (!needle.Length || size < needle.Length) return false;
   const byte* bytes = (const byte*)memory;
@@ -3034,7 +3042,8 @@ void TestTui() {
     CHECK_ALL(ts.TranscriptSelectionRevision != 0, !ts.Follow);
     Tui_ComposeFrame(&ts, 20, 12);
     CHECK_ALL(Screen_BackAt(&ts.Scr, 3, 0).St.Bg == ts.Theme.SelectBg,
-              Screen_BackAt(&ts.Scr, 0, 1).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 0, 1).St.Bg != ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 3, 1).St.Bg == ts.Theme.SelectBg,
               Screen_BackAt(&ts.Scr, 4, 2).St.Bg == ts.Theme.SelectBg,
               Screen_BackAt(&ts.Scr, 5, 2).St.Bg == ts.Theme.SelectBg,
               Screen_BackAt(&ts.Scr, 6, 2).St.Bg != ts.Theme.SelectBg);
@@ -3044,12 +3053,12 @@ void TestTui() {
     Feed(&ts, "\x03");
     CHECK_ALL(ts.AbortFlag == 0,
               StrView_Eq(StrBuf_View(&ts.ClipboardRaw),
-                         SVL("alpha\n   bravo\n   cha")),
+                         SVL("alpha\nbravo\ncha")),
               ts.TranscriptSelectionRevision != 0);
 
     Feed(&ts, "\x1b[<0;6;3M\x1b[<32;4;1M\x1b[<0;4;1m");
     Feed(&ts, "\x03");
-    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\n   bravo\n   cha")));
+    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\nbravo\ncha")));
 
     Feed(&ts, "\x1b[<0;4;1M\x1b[<32;5;1M\x1b[<32;4;1M\x1b[<0;4;1m");
     CHECK(ts.TranscriptSelectionRevision == 0);
@@ -3087,7 +3096,7 @@ void TestTui() {
     CHECK(ts.LastPaneH > LineModel_Count(&ts.Model));
 
     Feed(&ts, "\x1b[<0;20;5M\x1b[<32;4;1M\x1b[<0;4;1m\x03");
-    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\n   bravo")));
+    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\nbravo")));
 
     Tui_Stop(&ts);
     ArenaRelease(&as);
@@ -3134,34 +3143,102 @@ void TestTui() {
     Tui_InitModel(&ts, &as, os);
     LineModel_AddUser(&ts.Model, SVL("copy me\nnext"), 1000);
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;1;1M\x1b[<32;2;2M\x1b[<0;2;2m\x03");
-    StrView copied = StrBuf_View(&ts.ClipboardRaw);
-    char timestamp[6];
-    memcpy(timestamp, ts.Model.Entries.Data[0].Text.Timestamp.Data, 5);
-    timestamp[5] = '\0';
-    CHECK_ALL(StrView_Contains(copied, "copy me"), StrView_Contains(copied, timestamp),
-              !StrView_Contains(copied, "ready"),
-              !StrView_Contains(copied, "model-chrome"));
+    CHECK(StrView_Eq(DragAndCopy(&ts, 1, 1, 20, 3), SVL("copy me\nnext")));
     Tui_Stop(&ts);
     ArenaRelease(&as);
   }
 
   {
     Arena as = ArenaCreate();
-    TuiOpts os;
-    os.ModelName = SVL("m");
-    os.Color = false;
-    Tui ts;
-    Tui_InitModel(&ts, &as, os);
-    LineModel_AddTool(&ts.Model, SVL("copy-tool"), SVL("shell"),
-                      SVL("{\"command\":\"echo hi\"}"));
-    CHECK(LineModel_FinishTool(&ts.Model, SVL("copy-tool"), SVL("result"),
-                               SVL("hidden preview"), false));
-    LineModel_AddNotice(&ts.Model, EntryKind::Info, SVL("after"));
-    Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;1;1M\x1b[<32;2;2M\x1b[<0;2;2m\x03");
-    CHECK(StrView_Contains(StrBuf_View(&ts.ClipboardRaw), "\xe2\x80\xa6"));
-    Tui_Stop(&ts);
+    Tui* ts = ArenaPushStruct(&as, Tui);
+    InitHeadlessTui(ts, &as, false);
+    LineModel_AddTool(&ts->Model, SVL("copy-tool"), SVL("shell"),
+                      SVL("{\"command\":\"echo hi\"}"), 1000);
+    CHECK(LineModel_FinishTool(&ts->Model, SVL("copy-tool"), SVL("result"),
+                               SVL("hidden preview"), false, 3500));
+    LineModel_AddNotice(&ts->Model, EntryKind::Info, SVL("after"));
+    Tui_ComposeFrame(ts, 40, 12);
+    StrView copied = DragAndCopy(ts, 1, 1, 40, 1);
+    CHECK_ALL(StrView_Contains(copied, "echo hi"),
+              !StrView_Contains(copied, "\xe2\x80\xa6"),
+              !StrView_Contains(copied, "2.5s"),
+              !StrView_Contains(copied, "\xe2\x80\xa2"));
+    Tui_Stop(ts);
+    ArenaRelease(&as);
+  }
+
+  {
+    Arena as = ArenaCreate();
+    Tui* ts = ArenaPushStruct(&as, Tui);
+    InitHeadlessTui(ts, &as, true);
+    LineModel_BeginAssistant(&ts->Model);
+    LineModel_AppendAssistant(
+        &ts->Model,
+        SVL("```cpp\nint main() {\n\n  return 0;\n}\n```\n\n> quoted text\n\n---\n\n"
+            "| Name | Value |\n| --- | --- |\n| foo | 42 |\n"));
+    LineModel_EndAssistant(&ts->Model);
+    TurnStats stats = {};
+    stats.DurationMs = 1200;
+    stats.InputTokens = 100;
+    stats.OutputTokens = 50;
+    LineModel_AddFooter(&ts->Model, stats);
+    Tui_ComposeFrame(ts, 50, 24);
+    StrView copied = DragAndCopy(ts, 1, 1, 50, LineModel_Count(&ts->Model));
+    CHECK(StrView_Eq(copied,
+                     SVL("int main() {\n\n  return 0;\n}\n\nquoted text\n\nName\tValue\nfoo\t42")));
+    Tui_ComposeFrame(ts, 50, 24);
+    CHECK_ALL(Screen_BackAt(&ts->Scr, 0, 1).St.Bg != ts->Theme.SelectBg,
+              Screen_BackAt(&ts->Scr, 3, 1).St.Bg != ts->Theme.SelectBg,
+              Screen_BackAt(&ts->Scr, 5, 1).St.Bg == ts->Theme.SelectBg);
+    Tui_Stop(ts);
+    ArenaRelease(&as);
+  }
+
+  {
+    Arena as = ArenaCreate();
+    Tui* ts = ArenaPushStruct(&as, Tui);
+    InitHeadlessTui(ts, &as, false);
+    LineModel_AddTool(&ts->Model, SVL("t1"), SVL("shell"), SVL("{\"command\":\"ls\"}"));
+    CHECK(LineModel_FinishTool(&ts->Model, SVL("t1"), SVL("a\nb"), SVL("line1\nline2"), false));
+    CHECK(LineModel_ToggleEntry(&ts->Model, ts->Model.Entries.Data[0].Id));
+    LineModel_AddThinking(&ts->Model, SVL("step one\nstep two"), 2000);
+    CHECK(LineModel_ToggleEntry(&ts->Model, ts->Model.Entries.Data[1].Id));
+    Tui_ComposeFrame(ts, 40, 16);
+    StrView copied = DragAndCopy(ts, 1, 2, 40, LineModel_Count(&ts->Model));
+    CHECK_ALL(StrView_Contains(copied, "line1\nline2"),
+              StrView_Contains(copied, "step one\nstep two"),
+              !StrView_Contains(copied, "\xe2\x94\x82"),
+              !StrView_Contains(copied, "\xe2\x94\x94"));
+    Tui_Stop(ts);
+    ArenaRelease(&as);
+  }
+
+  {
+    Arena as = ArenaCreate();
+    Tui* ts = ArenaPushStruct(&as, Tui);
+    InitHeadlessTui(ts, &as, false);
+    LineModel_BeginAssistant(&ts->Model);
+    LineModel_AppendAssistant(
+        &ts->Model,
+        SVL("hello world wrapped line\n\nhttps://example.com/very/long/path\n\n1. first item wraps here\n2. second item"));
+    LineModel_EndAssistant(&ts->Model);
+    Tui_ComposeFrame(ts, 18, 20);
+    CHECK(StrView_Eq(
+        DragAndCopy(ts, 1, 1, 18, LineModel_Count(&ts->Model)),
+        SVL("hello world wrapped line\n\nhttps://example.com/very/long/path\n\n1. first item wraps here\n2. second item")));
+    Tui_Stop(ts);
+    ArenaRelease(&as);
+  }
+
+  {
+    Arena as = ArenaCreate();
+    Tui* ts = ArenaPushStruct(&as, Tui);
+    InitHeadlessTui(ts, &as, false);
+    LineModel_AddUser(&ts->Model, SVL("hello"), 1000);
+    Tui_ComposeFrame(ts, 20, 12);
+    CHECK_ALL(DragAndCopy(ts, 1, 1, 3, 1).Length == 0, !ts->CopyNoticeActive);
+    CHECK_ALL(DragAndCopy(ts, 1, 2, 15, 2).Length == 0, !ts->CopyNoticeActive);
+    Tui_Stop(ts);
     ArenaRelease(&as);
   }
 

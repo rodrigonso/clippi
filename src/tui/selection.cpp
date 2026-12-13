@@ -170,17 +170,50 @@ bool QueueTranscriptClipboard(Tui* t) {
   if (selection.LastRow >= count) selection.LastRow = count - 1u;
 
   Arena scratch = ArenaCreate();
-  StrBuf_Clear(&t->ClipboardRaw);
+  StrBuf extracted = StrBuf_Make(&scratch, 256);
+  bool hasOutput = false;
+  bool skippedChrome = false;
+  u32 pendingNewlines = 0;
+  RowWrap pendingSoftWrap = RowWrap::HardNewline;
   for (u32 row = selection.FirstRow; row <= selection.LastRow; row++) {
     const SpanLine* line = LineModel_At(&t->Model, row);
-    DisplayRowLayout layout = LineModel_LayoutDisplayRow(line, t->Model.Width);
-    DisplayRowRange range;
-    if (TranscriptRangeForRow(&selection, row, &layout, &range)) {
-      StrView text = LineModel_ExtractDisplayRow(&scratch, &layout, range.Start, range.End);
-      StrBuf_Append(&t->ClipboardRaw, text);
+    if (!line) continue;
+    if (line->SkipOnCopy) {
+      skippedChrome = true;
+      continue;
     }
-    if (row != selection.LastRow) StrBuf_AppendChar(&t->ClipboardRaw, '\n');
+    DisplayRowLayout layout = LineModel_LayoutDisplayRow(line, t->Model.Width);
+    if (!layout.HasContent) {
+      if (hasOutput && line->Wrap == RowWrap::HardNewline &&
+          !(skippedChrome && pendingNewlines >= 2u)) {
+        pendingNewlines++;
+        pendingSoftWrap = RowWrap::HardNewline;
+      }
+      continue;
+    }
+    DisplayRowRange range;
+    if (!TranscriptRangeForRow(&selection, row, &layout, &range)) continue;
+    StrView text = LineModel_ExtractCopyRow(&scratch, &layout, range.Start, range.End);
+    if (text.Length == 0) continue;
+    if (hasOutput) {
+      if (pendingNewlines > 0) {
+        for (u32 n = 0; n < pendingNewlines; n++) StrBuf_AppendChar(&extracted, '\n');
+      } else if (pendingSoftWrap == RowWrap::SoftSpace) {
+        StrBuf_AppendChar(&extracted, ' ');
+      }
+    }
+    StrBuf_Append(&extracted, text);
+    hasOutput = true;
+    skippedChrome = false;
+    pendingNewlines = line->Wrap == RowWrap::HardNewline ? 1u : 0u;
+    pendingSoftWrap = line->Wrap;
   }
+  if (!hasOutput) {
+    ArenaRelease(&scratch);
+    return false;
+  }
+  StrBuf_Clear(&t->ClipboardRaw);
+  StrBuf_Append(&t->ClipboardRaw, StrBuf_View(&extracted));
   ArenaRelease(&scratch);
   return true;
 }

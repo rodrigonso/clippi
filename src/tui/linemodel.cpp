@@ -62,12 +62,16 @@ StrView IconIndent(Arena* arena, StrView marker, u32 leftPadding = 0) {
 
 void PushIcon(Arena* arena, Array<Span>* spans, StrView marker, Style style,
               u32 leftPadding = 0, bool live = false) {
-  if (leftPadding)
-    Array_Push(spans, Span{Spaces(arena, leftPadding), StyleDefault(), true});
-  Array_Push(spans, Span{marker, style, false, live});
+  if (leftPadding) Array_Push(spans, Span_Decorative(Spaces(arena, leftPadding)));
+  Array_Push(spans, Span_Decorative(marker, style, false, live));
   u32 markerWidth = TextCellWidth(marker);
   u32 gap = (markerWidth < ICON_FIELD_CELLS ? ICON_FIELD_CELLS : markerWidth) - markerWidth + 1u;
-  Array_Push(spans, Span{Spaces(arena, gap), style, true});
+  Array_Push(spans, Span_Decorative(Spaces(arena, gap), style));
+}
+
+void SetContinuation(SpanLine* row, StrView text, Style st = StyleDefault()) {
+  row->Continuation = Span_Decorative(text, st);
+  row->HasContinuation = true;
 }
 
 void InitRow(Arena* a, SpanLine* row, u32 spanCap = 4) {
@@ -78,6 +82,7 @@ void InitRow(Arena* a, SpanLine* row, u32 spanCap = 4) {
 void StartWrappedRow(Arena* a, const SpanLine* in, SpanLine* row, bool first, bool showRight,
                      u32 rightWidth, u16 width, u16* col, u16* limit) {
   InitRow(a, row);
+  row->SkipOnCopy = in->SkipOnCopy;
   if (first && showRight) {
     row->Right = in->Right;
     row->HasRight = true;
@@ -120,12 +125,9 @@ void AppendTreeRow(Arena* rowsMem, Array<SpanLine>* out, u16 width, StrView line
                    Style contStyle) {
   SpanLine logical;
   InitRow(rowsMem, &logical, 2);
-  if (prefix.Length) Array_Push(&logical.Spans, Span{prefix, prefixStyle, true});
+  if (prefix.Length) Array_Push(&logical.Spans, Span_Decorative(prefix, prefixStyle));
   if (line.Length) Array_Push(&logical.Spans, Span{line, lineStyle});
-  if (continuation.Length) {
-    logical.Continuation = Span{continuation, contStyle, true};
-    logical.HasContinuation = true;
-  }
+  if (continuation.Length) SetContinuation(&logical, continuation, contStyle);
   WrapSpanLine(rowsMem, &logical, width, out);
 }
 
@@ -212,11 +214,10 @@ void BuildPlainTurn(LineModel* m, const Entry* entry, StrView marker, Style mark
       PushIcon(&m->RowsMem, &logical.Spans, marker, markerStyle,
                markerLeftPadding);
     } else {
-      Array_Push(&logical.Spans, Span{indent, StyleDefault(), true});
+      Array_Push(&logical.Spans, Span_Decorative(indent));
     }
     if (line.Length) Array_Push(&logical.Spans, Span{line, textStyle});
-    logical.Continuation = Span{indent, StyleDefault(), true};
-    logical.HasContinuation = true;
+    SetContinuation(&logical, indent);
     if (firstLine && right.Length) {
       logical.Right = Span{right, rightStyle};
       logical.HasRight = true;
@@ -235,11 +236,12 @@ void BuildUser(LineModel* m, const Entry* entry) {
     StrView indent = IconIndent(&m->RowsMem, USER_GLYPH, MARKER_LEFT_PADDING);
     SpanLine rule;
     InitRow(&m->RowsMem, &rule, 2);
-    Array_Push(&rule.Spans, Span{indent, StyleDefault(), true});
+    rule.SkipOnCopy = true;
+    Array_Push(&rule.Spans, Span_Decorative(indent));
     u32 ruleWidth = m->Width > 4 ? (u32)(m->Width - 4) : 1u;
     Array_Push(&rule.Spans,
-               Span{RepeatUnit(&m->RowsMem, SVL("\xe2\x94\x80"), ruleWidth),
-                    LStyle(m, m->Theme.Rule)});
+               Span_Decorative(RepeatUnit(&m->RowsMem, SVL("\xe2\x94\x80"), ruleWidth),
+                               LStyle(m, m->Theme.Rule), false));
     Array_Push(&m->Lines, rule);
   }
 }
@@ -258,31 +260,31 @@ void BuildAssistantSlice(LineModel* m, StrView text, bool isFirstChunk,
   if (leadingBlank) {
     SpanLine blank;
     InitRow(&m->RowsMem, &blank, 1);
-    Array_Push(&blank.Spans, Span{indent, StyleDefault(), true});
-    blank.Continuation = Span{indent, StyleDefault(), true};
-    blank.HasContinuation = true;
+    Array_Push(&blank.Spans, Span_Decorative(indent));
+    SetContinuation(&blank, indent);
     WrapAndAppend(m, &blank);
   }
   for (u32 i = 0; i < logical.Count; i++) {
     SpanLine prefixed;
     InitRow(&m->RowsMem, &prefixed, logical.Data[i].Spans.Count + 2);
+    prefixed.SkipOnCopy = logical.Data[i].SkipOnCopy;
     if (isFirstChunk && i == 0) {
       PushIcon(&m->RowsMem, &prefixed.Spans, DOT_GLYPH,
                LStyle(m, m->Theme.FgStrong, ATTR_BOLD), MARKER_LEFT_PADDING);
     } else {
-      Array_Push(&prefixed.Spans, Span{indent, StyleDefault(), true});
+      Array_Push(&prefixed.Spans, Span_Decorative(indent));
     }
     for (u32 j = 0; j < logical.Data[i].Spans.Count; j++)
       Array_Push(&prefixed.Spans, logical.Data[i].Spans.Data[j]);
-    prefixed.Continuation = Span{indent, StyleDefault(), true};
     const SpanLine& row = logical.Data[i];
     if (row.HasContinuation && row.Continuation.Text.Length) {
       StrBuf joined = StrBuf_Make(&m->RowsMem, indent.Length + row.Continuation.Text.Length + 1);
       StrBuf_Append(&joined, indent);
       StrBuf_Append(&joined, row.Continuation.Text);
-      prefixed.Continuation = Span{StrBuf_View(&joined), row.Continuation.St, true};
+      SetContinuation(&prefixed, StrBuf_View(&joined), row.Continuation.St);
+    } else {
+      SetContinuation(&prefixed, indent);
     }
-    prefixed.HasContinuation = true;
     WrapAndAppend(m, &prefixed);
   }
 }
@@ -413,7 +415,7 @@ void AppendToolExcerpt(LineModel* m, const ToolEntry& tool, StrView indent) {
     if (m->Width <= prefixWidth) return;
     SpanLine excerpt;
     InitRow(&m->RowsMem, &excerpt, 2);
-    Array_Push(&excerpt.Spans, Span{StrBuf_View(&prefix), barStyle, true});
+    Array_Push(&excerpt.Spans, Span_Decorative(StrBuf_View(&prefix), barStyle));
     Array_Push(&excerpt.Spans,
                Span{ClipToolText(&m->RowsMem, lines[row], m->Width - prefixWidth),
                     ToolLineStyle(m, lines[row], tool.Error)});
@@ -440,7 +442,7 @@ void BuildTool(LineModel* m, const Entry* entry, bool expandPreview) {
   if (entry->Collapsed) {
     if (m->Width < 4) {
       logical.Spans.Count = 0;
-      Array_Push(&logical.Spans, Span{marker, markerSt, false, tool.Live});
+      Array_Push(&logical.Spans, Span_Decorative(marker, markerSt, false, tool.Live));
       Array_Push(&m->Lines, logical);
       return;
     }
@@ -483,8 +485,7 @@ void BuildTool(LineModel* m, const Entry* entry, bool expandPreview) {
     logical.Right = Span{timer, LStyle(m, m->Theme.Muted)};
     logical.HasRight = true;
   }
-  logical.Continuation = Span{indent, StyleDefault(), true};
-  logical.HasContinuation = true;
+  SetContinuation(&logical, indent);
   if (entry->Collapsed) Array_Push(&m->Lines, logical);
   else WrapAndAppend(m, &logical);
 
@@ -556,8 +557,7 @@ void BuildThinking(LineModel* m, const Entry* entry) {
         }
       }
     }
-    logical.Continuation = Span{indent, StyleDefault(), true};
-    logical.HasContinuation = true;
+    SetContinuation(&logical, indent);
     if (entry->Collapsed) Array_Push(&m->Lines, logical);
     else WrapAndAppend(m, &logical);
   }
@@ -619,11 +619,11 @@ void BuildFooter(LineModel* m, const Entry* entry) {
 
   SpanLine logical;
   InitRow(&m->RowsMem, &logical, 2);
+  logical.SkipOnCopy = true;
   StrView indent = Spaces(&m->RowsMem, 3);
-  Array_Push(&logical.Spans, Span{indent, StyleDefault(), true});
-  Array_Push(&logical.Spans, Span{StrBuf_View(&label), LStyle(m, m->Theme.Faint)});
-  logical.Continuation = Span{indent, StyleDefault(), true};
-  logical.HasContinuation = true;
+  Array_Push(&logical.Spans, Span_Decorative(indent));
+  Array_Push(&logical.Spans, Span_Decorative(StrBuf_View(&label), LStyle(m, m->Theme.Faint), false));
+  SetContinuation(&logical, indent);
   WrapAndAppend(m, &logical);
 }
 
@@ -1092,6 +1092,12 @@ void WrapSpanLine(Arena* a, const SpanLine* in, u16 width, Array<SpanLine>* out)
   u16 limit = width;
   bool first = true;
   StartWrappedRow(a, in, &current, first, showRight, rightWidth, width, &col, &limit);
+  auto flushRow = [&](RowWrap wrap) {
+    current.Wrap = wrap;
+    Array_Push(out, current);
+    first = false;
+    StartWrappedRow(a, in, &current, first, showRight, rightWidth, width, &col, &limit);
+  };
 
   for (u32 s = 0; s < in->Spans.Count; s++) {
     Span span = in->Spans.Data[s];
@@ -1106,26 +1112,38 @@ void WrapSpanLine(Arena* a, const SpanLine* in, u16 width, Array<SpanLine>* out)
       if (isSpace) {
         if (col == 0 && !span.KeepLeading) continue;
         if (col >= limit) {
-          Array_Push(out, current);
-          first = false;
-          StartWrappedRow(a, in, &current, first, showRight, rightWidth, width, &col, &limit);
+          flushRow(span.Role == SpanRole::Content ? RowWrap::SoftSpace : RowWrap::SoftDirect);
           continue;
         }
         u32 room = (u32)limit - col;
         u32 take = token.Length < room ? token.Length : room;
-        Array_Push(&current.Spans, Span{StrView{token.Data, take}, span.St});
+        Span piece = span;
+        piece.Text = StrView{token.Data, take};
+        piece.KeepLeading = start == 0 && span.KeepLeading;
+        piece.Live = false;
+        Array_Push(&current.Spans, piece);
         col = (u16)(col + take);
         continue;
       }
 
       u32 wordWidth = TextCellWidth(token);
       if (col > 0 && (u32)col + wordWidth > limit) {
-        Array_Push(out, current);
-        first = false;
-        StartWrappedRow(a, in, &current, first, showRight, rightWidth, width, &col, &limit);
+        RowWrap wrap = RowWrap::SoftDirect;
+        if (current.Spans.Count > 0) {
+          Span& tail = current.Spans.Data[current.Spans.Count - 1];
+          if (tail.Role == SpanRole::Content && !tail.KeepLeading &&
+              tail.Text.Length == 1 && tail.Text.Data[0] == ' ') {
+            tail.Role = SpanRole::Decorative;
+            wrap = RowWrap::SoftSpace;
+          }
+        }
+        flushRow(wrap);
       }
       if ((u32)col + wordWidth <= limit) {
-        Array_Push(&current.Spans, Span{token, span.St, false, span.Live});
+        Span piece = span;
+        piece.Text = token;
+        piece.KeepLeading = false;
+        Array_Push(&current.Spans, piece);
         col = (u16)(col + wordWidth);
       } else {
         u32 j = 0;
@@ -1149,15 +1167,12 @@ void WrapSpanLine(Arena* a, const SpanLine* in, u16 width, Array<SpanLine>* out)
             j = next;
             if ((u32)col + segmentWidth >= limit) break;
           }
-          Array_Push(&current.Spans,
-                     Span{StrView{token.Data + segmentStart, j - segmentStart}, span.St, false,
-                          span.Live});
+          Span piece = span;
+          piece.Text = StrView{token.Data + segmentStart, j - segmentStart};
+          piece.KeepLeading = false;
+          Array_Push(&current.Spans, piece);
           col = (u16)(col + segmentWidth);
-          if (j < token.Length) {
-            Array_Push(out, current);
-            first = false;
-            StartWrappedRow(a, in, &current, first, showRight, rightWidth, width, &col, &limit);
-          }
+          if (j < token.Length) flushRow(RowWrap::SoftDirect);
         }
       }
     }
@@ -1290,6 +1305,7 @@ DisplayRowLayout LineModel_LayoutDisplayRow(const SpanLine* line, u16 columns) {
   while (LineModel_NextDisplayRowRun(&layout, &iterator, &run)) {
     u16 end = (u16)(run.Column + run.CellWidth);
     if (layout.ContentEnd < end) layout.ContentEnd = end;
+    if (run.Role == SpanRole::Content && run.Text.Length > 0) layout.HasContent = true;
   }
   return layout;
 }
@@ -1309,7 +1325,7 @@ bool LineModel_NextDisplayRowRun(const DisplayRowLayout* layout, DisplayRowItera
     StrView text =
         PrefixWithinCells(source, (u16)(layout->LeftLimit - iterator->Column), &width);
     if (text.Length == 0) continue;
-    *run = DisplayRowRun{text, span.St, iterator->Column, width};
+    *run = DisplayRowRun{text, span.St, iterator->Column, width, span.Role};
     iterator->Column = (u16)(iterator->Column + width);
     return true;
   }
@@ -1322,7 +1338,7 @@ bool LineModel_NextDisplayRowRun(const DisplayRowLayout* layout, DisplayRowItera
           line->Hidden.Text.Length
               ? line->Hidden.St
               : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_DIM);
-      *run = DisplayRowRun{text, style, layout->HiddenColumn, 1};
+      *run = DisplayRowRun{text, style, layout->HiddenColumn, 1, SpanRole::Decorative};
       return true;
     }
   }
@@ -1330,7 +1346,7 @@ bool LineModel_NextDisplayRowRun(const DisplayRowLayout* layout, DisplayRowItera
     iterator->SpanIndex++;
     if (layout->RightColumn < layout->Columns) {
       *run = DisplayRowRun{line->Right.Text, line->Right.St, layout->RightColumn,
-                           (u16)(layout->Columns - layout->RightColumn)};
+                           (u16)(layout->Columns - layout->RightColumn), SpanRole::Decorative};
       return true;
     }
   }
@@ -1414,6 +1430,50 @@ StrView LineModel_ExtractDisplayRow(Arena* arena, const DisplayRowLayout* layout
 
   StrBuf out = StrBuf_Make(arena, (u32)(range.End - range.Start) * 4u + 1u);
   AccumulateDisplayRow(layout, range, &out, nullptr);
+  return StrBuf_View(&out);
+}
+
+StrView LineModel_ExtractCopyRow(Arena* arena, const DisplayRowLayout* layout, u16 anchor,
+                                 u16 focus) {
+  if (!arena || !layout || !layout->Line || layout->Line->SkipOnCopy) return StrView{};
+  DisplayRowRange range = LineModel_NormalizeDisplayRowRange(layout, anchor, focus);
+  if (range.Start == range.End) return StrView{"", 0};
+
+  StrBuf out = StrBuf_Make(arena, (u32)(range.End - range.Start) * 4u + 1u);
+  u32 pendingTabs = 0;
+  DisplayRowIterator iterator = {};
+  DisplayRowRun run;
+  while (LineModel_NextDisplayRowRun(layout, &iterator, &run)) {
+    if (run.Column >= range.End) break;
+    if (run.Role == SpanRole::Decorative) continue;
+    u16 runEnd = (u16)(run.Column + run.CellWidth);
+    if (runEnd <= range.Start) continue;
+    if (run.Role == SpanRole::TabSeparator) {
+      if (out.Length > 0) pendingTabs++;
+      continue;
+    }
+    u32 byteStart = run.Text.Length;
+    u32 byteEnd = 0;
+    u32 i = 0;
+    u16 column = run.Column;
+    while (i < run.Text.Length) {
+      u32 start = i;
+      u32 cp = Utf8Decode(run.Text, &i);
+      u16 end = (u16)(column + CharCellWidth(cp));
+      if (end > range.Start && column < range.End) {
+        if (start < byteStart) byteStart = start;
+        byteEnd = i;
+      }
+      column = end;
+      if (column >= range.End) break;
+    }
+    if (byteStart >= byteEnd) continue;
+    while (pendingTabs) {
+      StrBuf_AppendChar(&out, '\t');
+      pendingTabs--;
+    }
+    StrBuf_Append(&out, StrView{run.Text.Data + byteStart, byteEnd - byteStart});
+  }
   return StrBuf_View(&out);
 }
 

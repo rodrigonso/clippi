@@ -1297,6 +1297,10 @@ void PaintTranscriptNode(UiContext*, const UiNode* node, UiCanvas* canvas) {
     DisplayRowLayout layout =
         LineModel_LayoutDisplayRow(line, data->Layout.Cols);
     layout.LiveGlyph = SV(kSpinner[t->Spinner % 10]);
+    DisplayRowRange selected = {};
+    bool hasSelected =
+        data->HasSelection && !line->SkipOnCopy &&
+        TranscriptRangeForRow(&data->Selection, idx, &layout, &selected);
     DisplayRowIterator iterator = {};
     DisplayRowRun run;
     while (LineModel_NextDisplayRowRun(&layout, &iterator, &run)) {
@@ -1305,14 +1309,16 @@ void PaintTranscriptNode(UiContext*, const UiNode* node, UiCanvas* canvas) {
       UiCanvas_PutTextClipped(
           canvas, run.Column, r, run.Text, style,
           (u16)(run.Column + run.CellWidth));
+      if (hasSelected && run.Role == SpanRole::Content) {
+        u16 runEnd = (u16)(run.Column + run.CellWidth);
+        u16 start = run.Column > selected.Start ? run.Column : selected.Start;
+        u16 end = runEnd < selected.End ? runEnd : selected.End;
+        if (start < end)
+          UiCanvas_TransformStyles(
+              canvas, UiRect{start, r, (u16)(end - start), 1},
+              SelectionTransform, t);
+      }
     }
-    DisplayRowRange selected;
-    if (data->HasSelection &&
-        TranscriptRangeForRow(&data->Selection, idx, &layout, &selected))
-      UiCanvas_TransformStyles(
-          canvas, UiRect{selected.Start, r,
-                         (u16)(selected.End - selected.Start), 1},
-          SelectionTransform, t);
   }
 
   if (data->EmptyState && data->Layout.Count < data->Height) {
