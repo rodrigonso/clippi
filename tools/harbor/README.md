@@ -11,7 +11,7 @@
 
 ```sh
 harbor run \
-  --agent-import-path tools.harbor.clippi:Clippi \
+  --agent tools.harbor.clippi:Clippi \
   --model openai/gpt-5.4 \
   --ak reasoning_effort=high \
   --dataset terminal-bench@2.0
@@ -21,7 +21,7 @@ Against a custom OpenAI-compatible router / HF metering proxy:
 
 ```sh
 harbor run \
-  --agent-import-path tools.harbor.clippi:Clippi \
+  --agent tools.harbor.clippi:Clippi \
   --model huggingface/zai-org/GLM-5.3-Flash:zai-org \
   --base-url http://127.0.0.1:41234/v1 \
   --ak context_window=1048576 \
