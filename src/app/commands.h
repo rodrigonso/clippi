@@ -1,15 +1,13 @@
 #pragma once
 
-#include "app/runtime.h"
+#include "app/frontend.h"
 
-AppCommandHandlers RuntimeCommandHandlers(InteractiveRuntime* rt);
+AppCommandHandlers Frontend_CommandHandlers(Frontend* rt);
 
-bool RuntimeResetSession(InteractiveRuntime* rt, const AppCommandUx* ux);
+bool Frontend_ResetSession(Frontend* rt, const AppCommandUx* ux);
 
-TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
-                                      u32* count);
-AppCommandConcurrency RuntimeCommandConcurrency(InteractiveRuntime* rt,
-                                                const AppCommand* command);
+TuiCommandSpec* Frontend_CommandCatalog(Frontend* rt, Arena* arena, u32* count);
+AppCommandConcurrency Frontend_CommandConcurrency(Frontend* rt, const AppCommand* command);
 
 AppCommandHandlerResult HandleMemoryCommand(void* user, const AppCommandUx* ux,
                                             StrView arguments);

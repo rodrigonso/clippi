@@ -25,11 +25,11 @@ struct ExecSandbox {
 StrView Exec_BuildMacOSSandboxProfile(Arena* arena, const ExecSandbox* sandbox);
 StrView Exec_ShellLabel();
 
-ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
+ExecResult Exec_RunStreaming(Arena* arena, StrView workingDirectory, StrView command, u32 timeoutMs,
                              volatile i32* abort, ExecChunkFn onData,
                              void* user, const ExecSandbox* sandbox = nullptr);
 
-ExecResult Exec_RunShellInput(Arena* arena, StrView command, StrView input,
+ExecResult Exec_RunShellInput(Arena* arena, StrView workingDirectory, StrView command, StrView input,
                               u32 timeoutMs, volatile i32* abort,
                               StrBuf* output = nullptr, u32 outputLimit = 0);
 
@@ -38,8 +38,8 @@ bool Exec_SpawnDetached(Arena* arena, StrView program, const StrView* args,
 
 struct ExecProcess;
 
-ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
-                               StrBuf* err);
+ExecProcess* Exec_ProcessStart(StrView workingDirectory, StrView command,
+                               const ExecSandbox* sandbox, StrBuf* err);
 bool Exec_ProcessWrite(ExecProcess* proc, StrView data, volatile i32* abort);
 void Exec_ProcessCloseStdin(ExecProcess* proc);
 i32 Exec_ProcessRead(ExecProcess* proc, char* buf, u32 cap);

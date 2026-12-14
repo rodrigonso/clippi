@@ -10,7 +10,7 @@
 #include "app/memory.h"
 #include "app/permission_reviewer.h"
 #include "app/prompt_context.h"
-#include "app/runtime.h"
+#include "app/frontend.h"
 #include "app/wiki.h"
 #include "base/config_file.h"
 #include "base/file_io.h"
@@ -254,8 +254,7 @@ void TestMemoryExtension(Arena* a, StrView root) {
   session.WorkingDirectory = work;
   session.TranscriptPath = SVL("C:/sessions/session-one.jsonl");
   extension.SessionChanged(&memory, &session);
-  CHECK_ALL(Fs_IsDir(memory.Location.Pages), memory.Pages.Length > 0,
-            memory.WritableRoots[0].Length > 0);
+  CHECK_ALL(Fs_IsDir(memory.Location.Pages), memory.Pages.Length > 0);
 
   Message prompt = {};
   CHECK(SessionResult_IsOk(extension.Hooks.BeforeRun(&memory, a, &prompt)));
@@ -268,6 +267,7 @@ void TestMemoryExtension(Arena* a, StrView root) {
   CHECK(entries.Count == 1);
   if (entries.Count == 1)
     CHECK_ALL(StrView_EqCStr(entries.Data[0].SessionId, "session-one"),
+              StrView_Eq(entries.Data[0].WorkingDirectory, work),
               StrView_EqCStr(entries.Data[0].TranscriptPath, "C:/sessions/session-one.jsonl"));
 
   MemoryExtension_SetEnabled(&memory, false);
@@ -576,75 +576,39 @@ void TestSessionSwitchRefreshesMemoryAfterDream(Arena* a, StrView root) {
   firstThreadSteps[0].Stop = StopReason::Stop;
   ScriptProvider firstThreadScript = {firstThreadSteps, 1, 0};
 
-  Tool tools[] = {ShellTool()};
   PromptContextOptions promptOptions = {};
   promptOptions.WorkingDirectory = workReal;
   promptOptions.AgentDirectory = agentDir;
-  promptOptions.Tools = tools;
-  promptOptions.ToolCount = 1;
   promptOptions.NoContextFiles = true;
   promptOptions.NoSkills = true;
   promptOptions.NoPromptTemplates = true;
   promptOptions.ProjectTrusted = true;
   promptOptions.MemoryStore = store;
 
-  PromptContext prompt = {};
-  StrBuf promptError = StrBuf_Make(a, 160);
-  CHECK(PromptContext_Build(&promptOptions, &prompt, &promptError));
-  CHECK_ALL(StrView_Contains(prompt.SystemPrompt, "(currently empty)"),
-            prompt.MemoryPageCount == 0);
-
-  AgentHarnessConfig config = {};
-  config.SystemPrompt = prompt.SystemPrompt;
-  config.ModelInfo = model;
-  config.Tools = tools;
-  config.ToolCount = 1;
-  config.ProviderImpl = ScriptProvider_Make(&firstThreadScript);
-  config.WorkingDirectory = workReal;
-  config.PermissionReviewer = PermissionReviewer_ForProvider(
-      a, &catalog, provider, {}, config.ProviderImpl, nullptr, nullptr,
-      &config.PermissionReviewerModel);
-  AgentHarness harness = {};
-  CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, a);
-  rt.ModelCatalog = &catalog;
-  rt.ProviderInfo = provider;
-  rt.CurrentModel = model;
-  rt.Harness = &harness;
-  rt.Sessions = &sessions;
-  rt.JsonlSessions = &jsonl;
-  rt.ProjectKey = projectKey;
-  rt.WorkingDirectory = workReal;
-  rt.AgentDirectory = agentDir;
-  rt.SettingsPath = Fs_Join(a, agentDir, SVL("settings.json"));
-  rt.ProjectTrusted = true;
-  rt.TrustOverride = ProjectTrustOverride::Trusted;
-  rt.Prompt = &prompt;
-  RuntimeSetPromptOptions(&rt, &promptOptions);
-
-  AppExtensions extensions = {};
-  MemoryExtension memory = {};
-  MemoryExtension_Init(&memory, &harness, store, true);
-  AppExtension memExt = MemoryExtension_Make(&memory);
-  AppExtensions_Add(&extensions, &memExt);
-  rt.Memory = &memory;
-  rt.MemoryEnabled = true;
-
-  FreehandContextExtension freehand = {};
-  FreehandContext_Init(&freehand);
-  AppExtension freehandExt = FreehandContext_Make(&freehand);
-  AppExtensions_Add(&extensions, &freehandExt);
-  rt.FreehandContext = &freehand;
-
-  harness.Config.Hooks = AppExtensions_Hooks(&extensions);
-  rt.Extensions = &extensions;
-  RuntimeAnnounceSession(&rt, info.ProjectKey, info.SessionId);
-
-  StrView firstContextPath = StrView_Dup(a, Fs_ToPosix(a, freehand.ContextPath));
+  Application app = {};
+  app.Mem = a;
+  app.ModelCatalog = &catalog;
+  app.Sessions = &sessions;
+  app.JsonlSessions = &jsonl;
+  app.AgentDirectory = agentDir;
+  app.SettingsPath = Fs_Join(a, agentDir, SVL("settings.json"));
+  app.TrustOverride = ProjectTrustOverride::Trusted;
+  Workspace* project = Workspace_Create(projectKey, workReal, store, true, false, app.TrustOverride);
+  volatile i32 interrupt = 0;
+  Frontend rt = {};
+  Frontend_Init(&rt, &app, &interrupt);
+  AppSessionOptions options = {};
+  options.ProviderInfo = provider;
+  options.ModelInfo = model;
+  options.Prompt = promptOptions;
+  CHECK(SessionResult_IsOk(Frontend_OpenSession(&rt, project, log, info.SessionId, &options)));
+  AgentHarness& harness = *rt.Session->Harness;
+  harness.Config.ProviderImpl = ScriptProvider_Make(&firstThreadScript);
+  harness.Config.ResolveAuth = nullptr;
+  StrView firstContextPath = Fs_ToPosix(a, rt.Session->FreehandContext->ContextPath);
   CHECK_ALL(firstContextPath.Length > 0,
-            rt.PromptOptions.ContextPath.Length == 0,
+            rt.Session->Prompt->MemoryPageCount == 0,
+            rt.Session->PromptOptions.ContextPath.Length == 0,
             StrView_Contains(harness.Config.SystemPrompt, "(currently empty)"),
             StrView_Contains(harness.Config.SystemPrompt, StrView_DupCStr(a, firstContextPath)));
 
@@ -685,19 +649,21 @@ void TestSessionSwitchRefreshesMemoryAfterDream(Arena* a, StrView root) {
             Fs_Exists(Fs_Join(a, location.Pages, SVL("build.md"))));
 
   AppCommandUx ux = {};
-  CHECK(RuntimeResetSession(&rt, &ux));
-  StrView secondContextPath = StrView_Dup(a, Fs_ToPosix(a, freehand.ContextPath));
+  CHECK(Frontend_ResetSession(&rt, &ux));
+  StrView secondContextPath = Fs_ToPosix(a, rt.Session->FreehandContext->ContextPath);
+  PromptContext& prompt = *rt.Session->Prompt;
+  AgentHarness& next = *rt.Session->Harness;
   CHECK_ALL(secondContextPath.Length > 0,
             !StrView_Eq(firstContextPath, secondContextPath),
-            rt.PromptOptions.ContextPath.Length == 0,
+            rt.Session->PromptOptions.ContextPath.Length == 0,
             prompt.MemoryPageCount == 2,
-            !StrView_Contains(harness.Config.SystemPrompt, "(currently empty)"),
-            StrView_Contains(harness.Config.SystemPrompt, "- build.md: build commands"),
-            StrView_Contains(harness.Config.SystemPrompt, StrView_DupCStr(a, secondContextPath)),
-            !StrView_Contains(harness.Config.SystemPrompt, StrView_DupCStr(a, firstContextPath)));
+            !StrView_Contains(next.Config.SystemPrompt, "(currently empty)"),
+            StrView_Contains(next.Config.SystemPrompt, "- build.md: build commands"),
+            StrView_Contains(next.Config.SystemPrompt, StrView_DupCStr(a, secondContextPath)),
+            !StrView_Contains(next.Config.SystemPrompt, StrView_DupCStr(a, firstContextPath)));
 
-  PromptContextOptions restartedOptions = promptOptions;
-  restartedOptions.ContextPath = freehand.ContextPath;
+  PromptContextOptions restartedOptions = rt.Session->PromptOptions;
+  restartedOptions.ContextPath = rt.Session->FreehandContext->ContextPath;
   PromptContext restarted = {};
   StrBuf restartedError = StrBuf_Make(a, 160);
   CHECK(PromptContext_Build(&restartedOptions, &restarted, &restartedError));
@@ -705,18 +671,21 @@ void TestSessionSwitchRefreshesMemoryAfterDream(Arena* a, StrView root) {
             StrView_Eq(prompt.SystemPrompt, restarted.SystemPrompt));
   PromptContext_Release(&restarted);
 
-  AppCommandHandlers handlers = RuntimeCommandHandlers(&rt);
-  RuntimeDispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
-  CHECK_ALL(rt.PromptOptions.ContextPath.Length == 0,
-            StrView_Contains(harness.Config.SystemPrompt, "- build.md: build commands"),
-            StrView_Contains(harness.Config.SystemPrompt, StrView_DupCStr(a, secondContextPath)));
+  AppCommandHandlers handlers = Frontend_CommandHandlers(&rt);
+  Frontend_DispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
+  CHECK_ALL(rt.Session->PromptOptions.ContextPath.Length == 0,
+            StrView_Contains(next.Config.SystemPrompt, "- build.md: build commands"),
+            StrView_Contains(next.Config.SystemPrompt, StrView_DupCStr(a, secondContextPath)));
 
-  AppExtensions_Shutdown(&extensions);
-  CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-  PromptContext_Release(&prompt);
-  InteractiveRuntime_Release(&rt);
+  Frontend_DispatchCommand(&rt, SVL("/memory off"), &handlers, &ux);
+  CHECK_ALL(rt.Session->Shell.WritableRootCount == 1,
+            StrView_Eq(rt.Session->Shell.WritableRoots[0], workReal));
+  Frontend_DispatchCommand(&rt, SVL("/memory on"), &handlers, &ux);
+  CHECK_ALL(rt.Session->Shell.WritableRootCount == 2,
+            StrView_Eq(rt.Session->Shell.WritableRoots[1], rt.Session->Memory->Pages));
+  Frontend_Release(&rt);
   JsonlRepository_Destroy(&jsonl);
-  if (savedCwd.Length) Sys_SetCurrentDir(savedCwd);
+  CHECK(StrView_Eq(savedCwd, Sys_CurrentDir(a)));
 }
 
 }

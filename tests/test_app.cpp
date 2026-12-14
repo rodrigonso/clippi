@@ -25,7 +25,8 @@
 #include "app/event_pump.h"
 #include "app/permission_reviewer.h"
 #include "app/plain_select.h"
-#include "app/runtime.h"
+#include "app/frontend.h"
+#include "app/run.h"
 #include "app/session_switch.h"
 #include "app/settings.h"
 #include "app/tui_bridge.h"
@@ -88,7 +89,8 @@ void TestProjectKeyComparison() {
 #endif
 }
 
-void TestConfigPaths() {  Arena arena = ArenaCreate();
+void TestConfigPaths() {
+  Arena arena = ArenaCreate();
 
   StrView root = ClippiDataRoot(&arena);
   StrView settings = ClippiDataPath(&arena, "settings.json");
@@ -152,21 +154,21 @@ void TestCommandResultMapping() {
             StrView_EqCStr(failed.Message, "bad input"));
 }
 
-struct RuntimeCommandCapture {
+struct CommandCapture {
   u32 Notices;
   u32 Errors;
   StrView LastNotice;
   StrView LastError;
 };
 
-void CaptureRuntimeNotice(void* user, StrView message) {
-  RuntimeCommandCapture* capture = (RuntimeCommandCapture*)user;
+void CaptureCommandNotice(void* user, StrView message) {
+  CommandCapture* capture = (CommandCapture*)user;
   capture->Notices++;
   capture->LastNotice = message;
 }
 
-void CaptureRuntimeError(void* user, StrView message) {
-  RuntimeCommandCapture* capture = (RuntimeCommandCapture*)user;
+void CaptureCommandError(void* user, StrView message) {
+  CommandCapture* capture = (CommandCapture*)user;
   capture->Errors++;
   capture->LastError = message;
 }
@@ -205,19 +207,38 @@ const ProviderEntry* DefaultTestProvider(const Catalog* catalog) {
   return &catalog->Providers.Data[0];
 }
 
-bool NoRuntimeAuth(void*, Arena*, StrView, volatile i32*, ProviderAuth*) {
-  return false;
 }
 
-}
+struct FrontendFixture {
+  Application App;
+  Workspace Project;
+  AppSession Session;
+  Frontend View;
+  volatile i32 Interrupt;
 
-void TestRuntimeCommandArena() {
+  Frontend& Init(Arena* mem) {
+    App.Mem = mem;
+    Session.Project = &Project;
+    Session.Mem = ArenaCreate();
+    Frontend_Init(&View, &App, &Interrupt);
+    View.Session = &Session;
+    return View;
+  }
+
+  void Release() {
+    View.Session = nullptr;
+    Frontend_Release(&View);
+    ArenaRelease(&Session.Mem);
+  }
+};
+
+void TestFrontendCommandArena() {
   Arena arena = ArenaCreate();
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
-  CHECK_ALL(rt.Mem == &arena, rt.CommandMem.Reserved > 0);
+  FrontendFixture fixtureView = {};
+  Frontend& rt = fixtureView.Init(&arena);
+  CHECK_ALL(rt.App->Mem == &arena, rt.CommandMem.Reserved > 0);
 
-  AppCommandHandlerResult failure = RuntimeOwnedFailure(&rt, SVL("boom"));
+  AppCommandHandlerResult failure = Frontend_OwnedFailure(&rt, SVL("boom"));
   CHECK_ALL(failure.Status == AppCommandHandlerStatus::Failed,
             StrView_EqCStr(failure.Message, "boom"));
   CHECK(rt.CommandMem.Used > 0);
@@ -226,100 +247,107 @@ void TestRuntimeCommandArena() {
   handlers.User = &rt;
   AppCommandUx ux = {};
   usize afterFirst = rt.CommandMem.Used;
-  RuntimeDispatchCommand(&rt, SVL("not a command"), &handlers, &ux);
+  Frontend_DispatchCommand(&rt, SVL("not a command"), &handlers, &ux);
   CHECK_ALL(afterFirst > 0, rt.CommandMem.Used == 0);
 
-  InteractiveRuntime_Release(&rt);
+  fixtureView.Release();
   CHECK(rt.CommandMem.Base == nullptr);
   ArenaRelease(&arena);
 }
 
-void TestRuntimeSetPromptOptions() {
-  Arena arena = ArenaCreate();
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
-
+void TestSessionPromptOptions() {
+  Arena scratch = ArenaCreate();
+  AgentHarness harness = {};
+  PromptContext context = {};
+  AppSession session = {};
+  session.Harness = &harness;
+  session.Prompt = &context;
   StrView settingsSkills[] = {SVL("/skills/a")};
   StrView settingsTemplates[] = {SVL("/prompts/a"), SVL("/prompts/b")};
-  PromptContext context = {};
-  context.SettingsSkillPaths.Data = settingsSkills;
-  context.SettingsSkillPaths.Count = 1;
-  context.SettingsPromptTemplatePaths.Data = settingsTemplates;
-  context.SettingsPromptTemplatePaths.Count = 2;
-
-  PromptContextOptions options = {};
+  PromptContextOptions& options = session.PromptOptions;
   options.WorkingDirectory = SVL("/work");
+  options.NoContextFiles = true;
   options.NoSkills = true;
-
-  RuntimeSetPromptOptions(&rt, &options);
-  CHECK_ALL(StrView_EqCStr(rt.PromptOptions.WorkingDirectory, "/work"),
-            rt.PromptOptions.NoSkills,
-            rt.PromptOptions.SettingsSkillPathCount == 0,
-            rt.PromptOptions.SettingsPromptTemplatePathCount == 0);
-
-  rt.Prompt = &context;
-  RuntimeSetPromptOptions(&rt, &options);
-  CHECK_ALL(rt.PromptOptions.SettingsSkillPaths == settingsSkills,
-            rt.PromptOptions.SettingsSkillPathCount == 1,
-            rt.PromptOptions.SettingsPromptTemplatePaths == settingsTemplates,
-            rt.PromptOptions.SettingsPromptTemplatePathCount == 2);
-
-  InteractiveRuntime_Release(&rt);
-  ArenaRelease(&arena);
+  options.NoPromptTemplates = true;
+  options.SettingsSkillPaths = settingsSkills;
+  options.SettingsSkillPathCount = 1;
+  options.SettingsPromptTemplatePaths = settingsTemplates;
+  options.SettingsPromptTemplatePathCount = 2;
+  StrBuf error = StrBuf_Make(&scratch, 160);
+  CHECK(AppSession_RebuildPrompt(&session, &error));
+  settingsSkills[0] = {};
+  settingsTemplates[1] = {};
+  CHECK(AppSession_RebuildPrompt(&session, &error));
+  CHECK_ALL(options.SettingsSkillPaths == context.SettingsSkillPaths.Data,
+            options.SettingsSkillPathCount == 1,
+            options.SettingsPromptTemplatePaths == context.SettingsPromptTemplatePaths.Data,
+            options.SettingsPromptTemplatePathCount == 2,
+            StrView_EqCStr(options.SettingsSkillPaths[0], "/skills/a"),
+            StrView_EqCStr(options.SettingsPromptTemplatePaths[1], "/prompts/b"),
+            StrView_Eq(harness.Config.SystemPrompt, context.SystemPrompt));
+  StrView previous = context.SystemPrompt;
+  options.WorkingDirectory = {};
+  CHECK(!AppSession_RebuildPrompt(&session, &error));
+  CHECK_ALL(context.SystemPrompt.Data == previous.Data,
+            harness.Config.SystemPrompt.Data == previous.Data,
+            StrView_EqCStr(options.SettingsSkillPaths[0], "/skills/a"));
+  PromptContext_Release(&context);
+  ArenaRelease(&scratch);
 }
 
-void TestRuntimePersistSettings() {
+void TestFrontendPersistSettings() {
   Arena arena = ArenaCreate();
-  const char* dir = "clippi_runtime_settings_test";
-  const char* path = "clippi_runtime_settings_test/settings.json";
+  const char* dir = "clippi_frontend_settings_test";
+  const char* path = "clippi_frontend_settings_test/settings.json";
   remove(path);
 
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
-  CHECK(rt.Theme == TuiThemeMode::Auto);
+  FrontendFixture fixtureView = {};
+  Frontend& rt = fixtureView.Init(&arena);
+  CHECK(rt.App->Settings.Theme == TuiThemeMode::Auto);
 
   Catalog catalog = MakeTestCatalog(&arena);
-  rt.ModelCatalog = &catalog;
-  rt.ProviderInfo = DefaultTestProvider(&catalog);
-  CHECK(rt.ProviderInfo != nullptr);
+  rt.App->ModelCatalog = &catalog;
+  rt.Session->ProviderInfo = DefaultTestProvider(&catalog);
+  CHECK(rt.Session->ProviderInfo != nullptr);
   AgentHarness harness = {};
-  rt.Harness = &harness;
-  rt.CurrentModel.Id = rt.ProviderInfo->DefaultModel;
-  rt.SettingsPath = SV(path);
-  rt.PermissionMode = AgentPermissionMode::Yolo;
-  rt.PermissionReviewerModels = ProviderModelChoice_Set(&arena, nullptr, rt.ProviderInfo->Id, SVL("openai/gpt-5-nano"));
-  rt.YoloAcknowledged = true;
-  rt.Theme = TuiThemeMode::Light;
-  CHECK(RuntimePersistSettings(&rt));
+  rt.Session->Harness = &harness;
+  harness.Config.ModelInfo.Id = rt.Session->ProviderInfo->DefaultModel;
+  AgentPermissionEngine_Init(&harness.Permissions, AgentPermissionMode::Yolo, {}, nullptr, {});
+  rt.App->SettingsPath = SV(path);
+  rt.App->Settings.PermissionMode = AgentPermissionMode::Yolo;
+  rt.App->Settings.PermissionReviewerModels = ProviderModelChoice_Set(&arena, nullptr, rt.Session->ProviderInfo->Id, SVL("openai/gpt-5-nano"));
+  rt.App->Settings.YoloAcknowledged = true;
+  rt.App->Settings.Theme = TuiThemeMode::Light;
+  CHECK(Frontend_PersistSettings(&rt));
 
   AppSettings loaded = {};
   CHECK(AppSettings_Load(&arena, SV(path), &loaded) ==
         AppSettingsLoadResult::Success);
   CHECK_ALL(loaded.Theme == TuiThemeMode::Light, loaded.PermissionMode == AgentPermissionMode::Yolo,
-            StrView_EqCStr(ProviderModelChoice_Find(&loaded.PermissionReviewerModels, rt.ProviderInfo->Id), "openai/gpt-5-nano"),
+            StrView_EqCStr(ProviderModelChoice_Find(&loaded.PermissionReviewerModels, rt.Session->ProviderInfo->Id), "openai/gpt-5-nano"),
             loaded.YoloAcknowledged);
 
-  rt.PermissionMode = AgentPermissionMode::Ask;
-  rt.PersistedPermissionMode = AgentPermissionMode::Yolo;
-  rt.PermissionModeOverridden = true;
-  rt.Theme = TuiThemeMode::Dark;
-  CHECK(RuntimePersistSettings(&rt));
+  AgentHarness_SetPermissionMode(&harness, AgentPermissionMode::Ask);
+  rt.App->Settings.Theme = TuiThemeMode::Dark;
+  CHECK(Frontend_PersistSettings(&rt));
   CHECK(AppSettings_Load(&arena, SV(path), &loaded) ==
         AppSettingsLoadResult::Success);
   CHECK_ALL(loaded.PermissionMode == AgentPermissionMode::Yolo,
+            AgentHarness_GetPermissionMode(&harness) == AgentPermissionMode::Ask,
             loaded.Theme == TuiThemeMode::Dark);
 
-  rt.PermissionMode = AgentPermissionMode::Yolo;
-  rt.PersistedPermissionMode = AgentPermissionMode::Ask;
-  rt.PermissionModeOverridden = true;
-  rt.Theme = TuiThemeMode::Auto;
-  CHECK(RuntimePersistSettings(&rt));
+  AgentHarness_SetPermissionMode(&harness, AgentPermissionMode::Yolo);
+  rt.App->Settings.PermissionMode = AgentPermissionMode::Ask;
+  rt.App->Settings.Theme = TuiThemeMode::Auto;
+  CHECK(Frontend_PersistSettings(&rt));
   CHECK(AppSettings_Load(&arena, SV(path), &loaded) ==
         AppSettingsLoadResult::Success);
   CHECK_ALL(loaded.PermissionMode == AgentPermissionMode::Ask,
+            AgentHarness_GetPermissionMode(&harness) == AgentPermissionMode::Yolo,
             loaded.Theme == TuiThemeMode::Auto);
 
-  InteractiveRuntime_Release(&rt);
+  AgentPermissionEngine_Close(&harness.Permissions);
+  fixtureView.Release();
   remove(path);
 #if defined(_WIN32)
   _rmdir(dir);
@@ -329,10 +357,10 @@ void TestRuntimePersistSettings() {
   ArenaRelease(&arena);
 }
 
-void TestRuntimePermissionCommandEdges() {
+void TestFrontendPermissionCommandEdges() {
   Arena arena = ArenaCreate();
-  const char* dir = "clippi_runtime_permission_test";
-  const char* path = "clippi_runtime_permission_test/settings.json";
+  const char* dir = "clippi_frontend_permission_test";
+  const char* path = "clippi_frontend_permission_test/settings.json";
   remove(path);
 #if defined(_WIN32)
   _rmdir(dir);
@@ -368,20 +396,18 @@ void TestRuntimePermissionCommandEdges() {
   AgentHarness harness = {};
   CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
 
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
-  rt.SettingsPath = SV(path);
-  rt.ModelCatalog = &modelCatalog;
-  rt.ProviderInfo = provider;
-  rt.CurrentModel = model;
-  rt.Harness = &harness;
-  rt.Sessions = &sessions;
-  rt.PermissionMode = AgentPermissionMode::Auto;
-  rt.PersistedPermissionMode = AgentPermissionMode::Auto;
+  FrontendFixture fixtureView = {};
+  Frontend& rt = fixtureView.Init(&arena);
+  rt.App->SettingsPath = SV(path);
+  rt.App->ModelCatalog = &modelCatalog;
+  rt.Session->ProviderInfo = provider;
+  rt.Session->Harness = &harness;
+  rt.App->Sessions = &sessions;
+  rt.App->Settings.PermissionMode = AgentPermissionMode::Auto;
 
   u32 catalogCount = 0;
   TuiCommandSpec* catalog =
-      RuntimeCommandCatalog(&rt, &arena, &catalogCount);
+      Frontend_CommandCatalog(&rt, &arena, &catalogCount);
   CHECK(catalogCount == AppCommandSpec_Count() - 1);
   u32 catalogIndex = 0;
   for (u32 i = 0; i < AppCommandSpec_Count(); i++) {
@@ -399,12 +425,12 @@ void TestRuntimePermissionCommandEdges() {
     catalogIndex++;
   }
 
-  RuntimeCommandCapture capture = {};
-  AppCommandUx ux = {&capture, CaptureRuntimeNotice, CaptureRuntimeError};
-  AppCommandHandlers handlers = RuntimeCommandHandlers(&rt);
+  CommandCapture capture = {};
+  AppCommandUx ux = {&capture, CaptureCommandNotice, CaptureCommandError};
+  AppCommandHandlers handlers = Frontend_CommandHandlers(&rt);
 
   AppCommandDispatchResult report =
-      RuntimeDispatchCommand(&rt, SVL("/permissions"), &handlers, &ux);
+      Frontend_DispatchCommand(&rt, SVL("/permissions"), &handlers, &ux);
   CHECK_ALL(report.Handled && report.Action == AppLoopAction::Continue,
             capture.Notices == 1,
             StrView_Contains(capture.LastNotice, "Permission mode: auto"),
@@ -415,7 +441,7 @@ void TestRuntimePermissionCommandEdges() {
 
   {
     i32 revision = Atomic_LoadI32(&harness.Permissions.Revision);
-    RuntimeDispatchCommand(&rt, SVL("/permissions model"), &handlers, &ux);
+    Frontend_DispatchCommand(&rt, SVL("/permissions model"), &handlers, &ux);
     CHECK_ALL(StrView_Contains(capture.LastNotice,
                                "Permission reviewer model: openai/gpt-6-luna (provider default)"),
               Atomic_LoadI32(&harness.Permissions.Revision) == revision,
@@ -439,12 +465,12 @@ void TestRuntimePermissionCommandEdges() {
       void* reviewer = harness.Config.PermissionReviewer.User;
       char input[96];
       memcpy(input, test.Command.Data, test.Command.Length);
-      RuntimeDispatchCommand(&rt, StrView{input, test.Command.Length}, &handlers, &ux);
+      Frontend_DispatchCommand(&rt, StrView{input, test.Command.Length}, &handlers, &ux);
       memset(input, 'x', sizeof(input));
       CHECK_ALL(capture.Errors == errors,
                 StrView_Contains(capture.LastNotice, "model saved and set to"),
                 StrView_Contains(capture.LastNotice, "(configured)"),
-                StrView_Eq(RuntimeReviewerOverride(&rt), test.Model),
+                StrView_Eq(Frontend_ReviewerOverride(&rt), test.Model),
                 StrView_Eq(harness.Config.PermissionReviewerModel, test.Model),
                 StrView_Eq(harness.Config.ModelInfo.Id, model.Id),
                 harness.Config.PermissionReviewer.User != reviewer,
@@ -458,8 +484,8 @@ void TestRuntimePermissionCommandEdges() {
     }
 
     revision = Atomic_LoadI32(&harness.Permissions.Revision);
-    StrView previousModel = RuntimeReviewerOverride(&rt);
-    const ProviderModelChoice* previousModels = rt.PermissionReviewerModels.Data;
+    StrView previousModel = Frontend_ReviewerOverride(&rt);
+    const ProviderModelChoice* previousModels = rt.App->Settings.PermissionReviewerModels.Data;
     void* reviewer = harness.Config.PermissionReviewer.User;
     const StrView invalidModels[] = {
         SVL("/permissions model jev-latest"),
@@ -468,109 +494,95 @@ void TestRuntimePermissionCommandEdges() {
         SVL("/permissions modelx openai/gpt-5-nano")};
     for (StrView command : invalidModels) {
       u32 errors = capture.Errors;
-      RuntimeDispatchCommand(&rt, command, &handlers, &ux);
+      Frontend_DispatchCommand(&rt, command, &handlers, &ux);
       CHECK_ALL(capture.Errors == errors + 1,
                 StrView_Contains(capture.LastError, "Usage: /permissions"),
-                rt.PermissionReviewerModels.Data == previousModels,
+                rt.App->Settings.PermissionReviewerModels.Data == previousModels,
                 harness.Config.PermissionReviewer.User == reviewer,
                 Atomic_LoadI32(&harness.Permissions.Revision) == revision);
     }
 
     harness.Running = true;
     u32 errors = capture.Errors;
-    RuntimeDispatchCommand(&rt, SVL("/permissions model"), &handlers, &ux);
+    Frontend_DispatchCommand(&rt, SVL("/permissions model"), &handlers, &ux);
     CHECK_ALL(capture.Errors == errors,
               StrView_Contains(capture.LastNotice,
                                "Permission reviewer model: anthropic/claude-haiku-5.5"));
-    RuntimeDispatchCommand(&rt, SVL("/permissions model default"), &handlers, &ux);
+    Frontend_DispatchCommand(&rt, SVL("/permissions model default"), &handlers, &ux);
     harness.Running = false;
     CHECK_ALL(capture.Errors == errors + 1,
               StrView_Contains(capture.LastError, "idle"),
-              rt.PermissionReviewerModels.Data == previousModels,
+              rt.App->Settings.PermissionReviewerModels.Data == previousModels,
               harness.Config.PermissionReviewer.User == reviewer,
               Atomic_LoadI32(&harness.Permissions.Revision) == revision);
 
-    rt.SettingsPath = Fs_Join(&arena, SV(path), SVL("not-a-directory.json"));
+    rt.App->SettingsPath = Fs_Join(&arena, SV(path), SVL("not-a-directory.json"));
     errors = capture.Errors;
-    RuntimeDispatchCommand(&rt, SVL("/permissions model default"), &handlers, &ux);
-    rt.SettingsPath = SV(path);
+    Frontend_DispatchCommand(&rt, SVL("/permissions model default"), &handlers, &ux);
+    rt.App->SettingsPath = SV(path);
     CHECK_ALL(capture.Errors == errors + 1,
               StrView_Contains(capture.LastError, "was not changed"),
-              rt.PermissionReviewerModels.Data == previousModels,
+              rt.App->Settings.PermissionReviewerModels.Data == previousModels,
               StrView_Eq(harness.Config.PermissionReviewerModel, previousModel),
               harness.Config.PermissionReviewer.User == reviewer,
               Atomic_LoadI32(&harness.Permissions.Revision) == revision);
 
-    rt.PermissionModeOverridden = true;
-    rt.PersistedPermissionMode = AgentPermissionMode::Ask;
-    RuntimeDispatchCommand(&rt, SVL("/permissions model default"), &handlers, &ux);
+    rt.App->Settings.PermissionMode = AgentPermissionMode::Ask;
+    Frontend_DispatchCommand(&rt, SVL("/permissions model default"), &handlers, &ux);
     CHECK(AppSettings_Load(&arena, SV(path), &saved) == AppSettingsLoadResult::Success);
-    CHECK_ALL(!saved.PermissionReviewerModels.Count, !RuntimeReviewerOverride(&rt).Length,
+    CHECK_ALL(!saved.PermissionReviewerModels.Count, !Frontend_ReviewerOverride(&rt).Length,
               StrView_EqCStr(harness.Config.PermissionReviewerModel, "openai/gpt-6-luna"),
               saved.PermissionMode == AgentPermissionMode::Ask,
-              rt.PermissionModeOverridden,
               AgentHarness_GetPermissionMode(&harness) == AgentPermissionMode::Auto,
               AgentHarness_PermissionGrantCount(&harness) == 1);
-    RuntimeDispatchCommand(&rt, SVL("/permissions"), &handlers, &ux);
+    Frontend_DispatchCommand(&rt, SVL("/permissions"), &handlers, &ux);
     CHECK(StrView_Contains(capture.LastNotice, "openai/gpt-6-luna (provider default)"));
-    rt.PermissionModeOverridden = false;
-    rt.PersistedPermissionMode = AgentPermissionMode::Auto;
   }
 
-  rt.PermissionMode = AgentPermissionMode::Ask;
-  rt.PersistedPermissionMode = AgentPermissionMode::Yolo;
-  rt.PermissionModeOverridden = true;
-  AgentPermissionMode beforeMode =
-      AgentHarness_GetPermissionMode(&harness);
+  AgentHarness_SetPermissionMode(&harness, AgentPermissionMode::Ask);
+  rt.App->Settings.PermissionMode = AgentPermissionMode::Yolo;
   u32 errorsBefore = capture.Errors;
   AppCommandDispatchResult invalid =
-      RuntimeDispatchCommand(&rt, SVL("/permissions nope"), &handlers, &ux);
+      Frontend_DispatchCommand(&rt, SVL("/permissions nope"), &handlers, &ux);
   CHECK_ALL(invalid.Handled && invalid.Action == AppLoopAction::Continue,
             capture.Errors == errorsBefore + 1,
             StrView_Eq(capture.LastError,
                        AppCommand_Usage(AppCommandKind::Permissions)),
-            AgentHarness_GetPermissionMode(&harness) == beforeMode,
-            rt.PermissionMode == AgentPermissionMode::Ask,
-            rt.PersistedPermissionMode == AgentPermissionMode::Yolo,
-            rt.PermissionModeOverridden);
+            AgentHarness_GetPermissionMode(&harness) == AgentPermissionMode::Ask,
+            rt.App->Settings.PermissionMode == AgentPermissionMode::Yolo);
 
-  RuntimeDispatchCommand(&rt, SVL("/permissions ask"), &handlers, &ux);
+  Frontend_DispatchCommand(&rt, SVL("/permissions ask"), &handlers, &ux);
   CHECK_ALL(AgentHarness_GetPermissionMode(&harness) ==
                 AgentPermissionMode::Ask,
-            rt.PermissionMode == AgentPermissionMode::Ask,
-            rt.PersistedPermissionMode == AgentPermissionMode::Ask,
-            !rt.PermissionModeOverridden);
-  rt.Theme = TuiThemeMode::Light;
-  CHECK(RuntimePersistSettings(&rt));
+            rt.App->Settings.PermissionMode == AgentPermissionMode::Ask);
+  rt.App->Settings.Theme = TuiThemeMode::Light;
+  CHECK(Frontend_PersistSettings(&rt));
   AppSettings loaded = {};
   CHECK(AppSettings_Load(&arena, SV(path), &loaded) ==
         AppSettingsLoadResult::Success);
   CHECK_ALL(loaded.PermissionMode == AgentPermissionMode::Ask,
             loaded.Theme == TuiThemeMode::Light);
 
-  RuntimeDispatchCommand(&rt, SVL("/permissions auto"), &handlers, &ux);
+  Frontend_DispatchCommand(&rt, SVL("/permissions auto"), &handlers, &ux);
   CHECK_ALL(AgentHarness_GetPermissionMode(&harness) ==
                 AgentPermissionMode::Auto,
-            rt.PermissionMode == AgentPermissionMode::Auto,
-            rt.PersistedPermissionMode == AgentPermissionMode::Auto,
-            !rt.PermissionModeOverridden);
+            rt.App->Settings.PermissionMode == AgentPermissionMode::Auto);
 
-  CHECK(!rt.YoloAcknowledged);
-  RuntimeDispatchCommand(&rt, SVL("/permissions yolo"), &handlers, &ux);
+  CHECK(!rt.App->Settings.YoloAcknowledged);
+  Frontend_DispatchCommand(&rt, SVL("/permissions yolo"), &handlers, &ux);
   CHECK_ALL(AgentHarness_GetPermissionMode(&harness) ==
                 AgentPermissionMode::Yolo,
-            rt.PermissionMode == AgentPermissionMode::Yolo,
-            !rt.YoloAcknowledged);
+            rt.App->Settings.PermissionMode == AgentPermissionMode::Yolo,
+            !rt.App->Settings.YoloAcknowledged);
 
-  rt.YoloAcknowledged = true;
-  RuntimeDispatchCommand(&rt, SVL("/permissions reset"), &handlers, &ux);
+  rt.App->Settings.YoloAcknowledged = true;
+  Frontend_DispatchCommand(&rt, SVL("/permissions reset"), &handlers, &ux);
   CHECK_ALL(AgentHarness_GetPermissionMode(&harness) ==
                 AgentPermissionMode::Ask,
-            rt.PermissionMode == AgentPermissionMode::Ask,
-            rt.PersistedPermissionMode == AgentPermissionMode::Ask,
-            !rt.PermissionModeOverridden, rt.YoloAcknowledged);
+            rt.App->Settings.PermissionMode == AgentPermissionMode::Ask,
+            rt.App->Settings.YoloAcknowledged);
 
-  InteractiveRuntime_Release(&rt);
+  fixtureView.Release();
   CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
   sessions.Close(sessions.Ctx);
   remove(path);
@@ -582,13 +594,13 @@ void TestRuntimePermissionCommandEdges() {
   ArenaRelease(&arena);
 }
 
-void TestRuntimeRefreshPermissionReviewer() {
+void TestFrontendRefreshPermissionReviewer() {
   Arena arena = ArenaCreate();
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
+  FrontendFixture fixtureView = {};
+  Frontend& rt = fixtureView.Init(&arena);
   AgentHarness harness = {};
-  rt.Harness = &harness;
-  CHECK(!RuntimeRefreshPermissionReviewer(&rt));
+  rt.Session->Harness = &harness;
+  CHECK(!Frontend_RefreshPermissionReviewer(&rt));
   CHECK(harness.Config.PermissionReviewer.Review == nullptr);
   AgentPermissionEngine_Init(&harness.Permissions, AgentPermissionMode::Auto,
                               {}, nullptr, harness.Config.PermissionReviewer);
@@ -598,36 +610,36 @@ void TestRuntimeRefreshPermissionReviewer() {
   provider.Id = SVL("chat-provider");
   provider.DefaultModel = SVL("cheap-default");
   provider.Api = WireApi::OpenAIResponses;
-  rt.ProviderInfo = &provider;
-  CHECK(RuntimeRefreshPermissionReviewer(&rt));
+  rt.Session->ProviderInfo = &provider;
+  CHECK(Frontend_RefreshPermissionReviewer(&rt));
   CHECK_ALL(StrView_EqCStr(harness.Config.PermissionReviewerModel, "cheap-default"),
             harness.Config.PermissionReviewer.Review != nullptr,
             harness.Config.PermissionReviewer.User != nullptr,
             Atomic_LoadI32(&harness.Permissions.Revision) == revision + 1);
   void* first = harness.Config.PermissionReviewer.User;
 
-  rt.PermissionReviewerModels = ProviderModelChoice_Set(&arena, nullptr, provider.Id, SVL("custom/reviewer"));
-  CHECK(RuntimeRefreshPermissionReviewer(&rt));
+  rt.App->Settings.PermissionReviewerModels = ProviderModelChoice_Set(&arena, nullptr, provider.Id, SVL("custom/reviewer"));
+  CHECK(Frontend_RefreshPermissionReviewer(&rt));
   CHECK_ALL(StrView_EqCStr(harness.Config.PermissionReviewerModel, "custom/reviewer"),
             harness.Config.PermissionReviewer.User != first,
             Atomic_LoadI32(&harness.Permissions.Revision) == revision + 2,
             AgentPermissionEngine_GetMode(&harness.Permissions) == AgentPermissionMode::Auto);
 
-  rt.PermissionReviewerModels = ProviderModelChoice_Set(&arena, nullptr, provider.Id, SVL("jev-latest"));
-  CHECK(RuntimeRefreshPermissionReviewer(&rt));
+  rt.App->Settings.PermissionReviewerModels = ProviderModelChoice_Set(&arena, nullptr, provider.Id, SVL("jev-latest"));
+  CHECK(Frontend_RefreshPermissionReviewer(&rt));
   CHECK(StrView_EqCStr(harness.Config.PermissionReviewerModel, "cheap-default"));
 
   provider.DefaultModel = {};
-  rt.PermissionReviewerModels = {};
-  CHECK(!RuntimeRefreshPermissionReviewer(&rt));
+  rt.App->Settings.PermissionReviewerModels = {};
+  CHECK(!Frontend_RefreshPermissionReviewer(&rt));
   CHECK(!harness.Config.PermissionReviewerModel.Length);
 
   AgentPermissionEngine_Close(&harness.Permissions);
-  InteractiveRuntime_Release(&rt);
+  fixtureView.Release();
   ArenaRelease(&arena);
 }
 
-void TestRuntimeReviewerFollowsProvider() {
+void TestFrontendReviewerFollowsProvider() {
   Arena arena = ArenaCreate();
   const char* dir = "clippi_reviewer_provider_test";
   const char* path = "clippi_reviewer_provider_test/settings.json";
@@ -657,33 +669,30 @@ void TestRuntimeReviewerFollowsProvider() {
       sessions.Create(sessions.Ctx, &arena, &create, &log, &info)));
 
   Model firstModel = TestChatModel(&arena, &first, SVL("chat-one"));
-  AgentHarnessConfig config = {};
-  config.ModelInfo = firstModel;
-  config.ProviderImpl = TestChatProvider(&arena, &first);
-  config.ResolveAuth = NoRuntimeAuth;
-  config.PermissionReviewer = PermissionReviewer_ForProvider(
-      &arena, &catalog, &first, {}, config.ProviderImpl, nullptr, NoRuntimeAuth,
-      &config.PermissionReviewerModel);
-  config.WorkingDirectory = create.WorkingDirectory;
-  AgentHarness harness = {};
-  CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
-  rt.ModelCatalog = &catalog;
-  rt.ProviderInfo = &first;
-  rt.CurrentModel = firstModel;
-  rt.SettingsPath = SV(path);
-  rt.Harness = &harness;
-  rt.Sessions = &sessions;
-  rt.ProjectKey = create.ProjectKey;
-  rt.WorkingDirectory = create.WorkingDirectory;
+  Application app = {};
+  app.Mem = &arena;
+  app.ModelCatalog = &catalog;
+  app.SettingsPath = SV(path);
+  app.Sessions = &sessions;
+  Workspace* project = Workspace_Create(create.ProjectKey, create.WorkingDirectory,
+                                        {}, false, false, app.TrustOverride);
+  volatile i32 interrupt = 0;
+  Frontend rt = {};
+  Frontend_Init(&rt, &app, &interrupt);
+  AppSessionOptions options = {};
+  options.ProviderInfo = &first;
+  options.ModelInfo = firstModel;
+  options.Prompt.NoContextFiles = true;
+  options.Prompt.NoSkills = true;
+  options.Prompt.NoPromptTemplates = true;
+  CHECK(SessionResult_IsOk(Frontend_OpenSession(&rt, project, log, info.SessionId, &options)));
+  AgentHarness& harness = *rt.Session->Harness;
   AppCommandUx ux = {};
   CHECK(StrView_EqCStr(harness.Config.PermissionReviewerModel, "reviewer-one"));
   void* firstReviewer = harness.Config.PermissionReviewer.User;
   Model secondModel = TestChatModel(&arena, &second, SVL("chat-two"));
-  CHECK(ActivateRuntimeSelection(&rt, &second, secondModel, {}, &ux));
-  CHECK_ALL(rt.ProviderInfo == &second,
+  CHECK(Frontend_SelectModel(&rt, &second, secondModel, {}, &ux));
+  CHECK_ALL(rt.Session->ProviderInfo == &second,
             StrView_EqCStr(harness.Config.ModelInfo.Id, "chat-two"),
             StrView_EqCStr(harness.Config.PermissionReviewerModel, "reviewer-two"),
             harness.Config.PermissionReviewer.User != firstReviewer);
@@ -701,22 +710,21 @@ void TestRuntimeReviewerFollowsProvider() {
   restoredInfo.CurrentProvider = defaultProvider->Id;
   restoredInfo.CurrentModel = SVL("restored-chat");
   CHECK(SessionResult_IsOk(
-      RuntimeSwitchToLog(&rt, restoredLog, &restoredInfo, &ux)));
-  CHECK_ALL(rt.ProviderInfo == defaultProvider,
-            StrView_EqCStr(harness.Config.ModelInfo.Id, "restored-chat"),
-            StrView_Eq(harness.Config.PermissionReviewerModel,
+      Frontend_SwitchToLog(&rt, restoredLog, &restoredInfo, &ux)));
+  CHECK_ALL(rt.Session->ProviderInfo == defaultProvider,
+            StrView_EqCStr(rt.Session->Harness->Config.ModelInfo.Id, "restored-chat"),
+            StrView_Eq(rt.Session->Harness->Config.PermissionReviewerModel,
                        PermissionReviewer_ModelId(defaultProvider, {})),
-            harness.Config.PermissionReviewer.Review != nullptr);
+            rt.Session->Harness->Config.PermissionReviewer.Review != nullptr);
 
-  rt.PermissionReviewerModels =
-      ProviderModelChoice_Set(&arena, nullptr, rt.ProviderInfo->Id, SVL("pinned/reviewer"));
-  CHECK(RuntimeResetSession(&rt, &ux));
-  CHECK(StrView_EqCStr(harness.Config.PermissionReviewerModel, "pinned/reviewer"));
-  CHECK(ActivateRuntimeSelection(&rt, &second, secondModel, {}, &ux));
-  CHECK(StrView_EqCStr(harness.Config.PermissionReviewerModel, "reviewer-two"));
+  rt.App->Settings.PermissionReviewerModels =
+      ProviderModelChoice_Set(&arena, nullptr, rt.Session->ProviderInfo->Id, SVL("pinned/reviewer"));
+  CHECK(Frontend_ResetSession(&rt, &ux));
+  CHECK(StrView_EqCStr(rt.Session->Harness->Config.PermissionReviewerModel, "pinned/reviewer"));
+  CHECK(Frontend_SelectModel(&rt, &second, secondModel, {}, &ux));
+  CHECK(StrView_EqCStr(rt.Session->Harness->Config.PermissionReviewerModel, "reviewer-two"));
 
-  InteractiveRuntime_Release(&rt);
-  CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
+  Frontend_Release(&rt);
   sessions.Close(sessions.Ctx);
   remove(path);
 #if defined(_WIN32)
@@ -727,7 +735,123 @@ void TestRuntimeReviewerFollowsProvider() {
   ArenaRelease(&arena);
 }
 
-void TestRuntimeReviewerReload() {
+static bool WaitForCancellation(void* user, Arena* arena, const Model*, const LlmContext*,
+                                const StreamOptions* options, StreamSink, Message* out) {
+  Atomic_StoreI32((volatile i32*)user, 1);
+  u64 deadline = MonotonicMillis() + 5000;
+  while (!Atomic_LoadI32(options->Abort) && MonotonicMillis() < deadline) Sleep_Ms(1);
+  *out = Message_AssistantEmpty(arena);
+  out->Stop = StopReason::Stop;
+  return true;
+}
+
+void TestIndependentSessions() {
+  Arena arena = ArenaCreate();
+  StrView cwd = Sys_CurrentDir(&arena);
+  MemoryRepository memory = {};
+  MemoryRepository_Init(&memory);
+  SessionRepository sessions = MemoryRepository_AsRepository(&memory);
+  Catalog catalog = MakeTestCatalog(&arena);
+  Application app = {};
+  app.Mem = &arena;
+  app.ModelCatalog = &catalog;
+  app.Sessions = &sessions;
+  AppSessionOptions options = {};
+  options.ProviderInfo = DefaultTestProvider(&catalog);
+  options.ModelInfo = TestChatModel(&arena, options.ProviderInfo, SVL("isolated"));
+  options.PersistModel = true;
+  options.Prompt.NoSkills = true;
+  options.Prompt.NoContextFiles = true;
+  options.Prompt.NoPromptTemplates = true;
+  options.Prompt.HasExplicitSystemPrompt = true;
+  options.Prompt.ExplicitSystemPrompt = SVL("instructions.md");
+
+  AppSession* open[2] = {};
+  Workspace* projects[2] = {};
+  StrView dirs[] = {SVL("clippi_session_first"), SVL("clippi_session_second")};
+  StrView prompts[] = {SVL("first workspace only"), SVL("second workspace only")};
+  SessionInfo info[2] = {};
+  for (u32 i = 0; i < 2; ++i) {
+    StrView dir = Fs_Join(&arena, cwd, dirs[i]);
+    CHECK(Fs_MkdirP(&arena, dir));
+    CHECK(ConfigFile_WriteAtomic(&arena, Fs_Join(&arena, dir, SVL("instructions.md")), prompts[i]));
+    projects[i] = Workspace_Create(dirs[i], dir, {}, false, false, app.TrustOverride);
+    SessionCreateOptions create = {};
+    create.ProjectKey = dirs[i];
+    create.WorkingDirectory = dir;
+    SessionLog log = {};
+    CHECK(SessionResult_IsOk(sessions.Create(sessions.Ctx, &arena, &create, &log, &info[i])));
+    CHECK(SessionResult_IsOk(AppSession_Open(&app, projects[i], log, info[i].SessionId,
+                                             options, &arena, &open[i])));
+    AppExtensions_Activate(&open[i]->Extensions);
+    CHECK(StrView_Contains(open[i]->Prompt->SystemPrompt, StrView_DupCStr(&arena, prompts[i])));
+    open[i]->Harness->Config.ResolveAuth = nullptr;
+  }
+
+  i32 entered = 0;
+  open[0]->Harness->Config.ProviderImpl = {&entered, WaitForCancellation};
+  volatile i32 interrupt = 0;
+  AppRun run = {};
+  CHECK(AppRun_Start(&run, open[0]->Harness, SVL("wait"), &interrupt, nullptr, [](void*) {}));
+  u64 deadline = MonotonicMillis() + 5000;
+  while (!Atomic_LoadI32(&entered) && MonotonicMillis() < deadline) Sleep_Ms(1);
+  CHECK(Atomic_LoadI32(&entered));
+  ScriptStep step = {};
+  step.Text = SVL("second session answered");
+  step.Stop = StopReason::Stop;
+  ScriptProvider script = {&step, 1, 0};
+  open[1]->Harness->Config.ProviderImpl = ScriptProvider_Make(&script);
+  CHECK(SessionResult_IsOk(AgentHarness_Run(open[1]->Harness, SVL("answer"))));
+  AppRun_Cancel(&run);
+  CHECK(AppRun_Join(&run).Status == SessionStatus::Cancelled);
+  CHECK_ALL(Atomic_LoadI32(&interrupt), !run.Worker.Started,
+            !Atomic_LoadI32(open[1]->Harness->Run.Abort()), script.Index == 1);
+
+  AppSession_Close(open[1]);
+  Workspace_Destroy(projects[1]);
+  Frontend view = {};
+  Atomic_StoreI32(&interrupt, 0);
+  Frontend_Init(&view, &app, &interrupt);
+  view.Session = open[0];
+  Tui tui = {};
+  Tui_InitModel(&tui, &arena, TuiOpts{});
+  tui.Agent = TuiBridge_AgentHooks(view.Session->Harness);
+  view.TuiView = &tui;
+  HarnessEventPump pump = {};
+  CHECK(SessionResult_IsOk(StartHarnessEventPump(view.Session->Harness, TuiBridge_Sink(&tui),
+                                                &pump, &view.Session->Extensions)));
+  view.EventPump = &pump;
+  SessionOpenOptions request = {};
+  request.SessionId = info[1].SessionId;
+  request.ProjectKey = dirs[1];
+  request.Writable = true;
+  SessionLog target = {};
+  SessionInfo selected = {};
+  CHECK(SessionResult_IsOk(sessions.Open(sessions.Ctx, &arena, &request, &target, &selected)));
+  CHECK(StrView_Eq(selected.CurrentProvider, options.ProviderInfo->Id));
+  tui.AgentRunning = true;
+  CHECK(Frontend_SwitchToLog(&view, target, &selected, nullptr).Status == SessionStatus::Busy);
+  CHECK_ALL(view.Session == open[0], view.EventPump == &pump, pump.Worker.Started,
+            tui.Agent.User == open[0]->Harness, view.SessionGeneration == 0);
+  tui.AgentRunning = false;
+  CHECK(SessionResult_IsOk(sessions.Open(sessions.Ctx, &arena, &request, &target, &selected)));
+  CHECK(SessionResult_IsOk(Frontend_SwitchToLog(&view, target, &selected, nullptr)));
+  CHECK_ALL(!pump.Worker.Started, view.EventPump->Worker.Started, view.SessionGeneration == 1,
+            tui.Agent.User == view.Session->Harness, StrView_Eq(view.Session->Project->ProjectKey, dirs[1]),
+            StrView_Contains(view.Session->Prompt->SystemPrompt, "second workspace only"),
+            StrView_Eq(Sys_CurrentDir(&arena), cwd));
+  StopHarnessEventPump(view.EventPump);
+  Tui_Stop(&tui);
+  Frontend_Release(&view);
+  sessions.Close(sessions.Ctx);
+  for (StrView dir : dirs) {
+    CHECK(Fs_Remove(&arena, Fs_Join(&arena, dir, SVL("instructions.md"))));
+    CHECK(Fs_Remove(&arena, dir));
+  }
+  ArenaRelease(&arena);
+}
+
+void TestFrontendReviewerReload() {
   Arena arena = ArenaCreate();
   const char* dir = "clippi_reviewer_reload_test";
   const char* path = "clippi_reviewer_reload_test/settings.json";
@@ -762,47 +886,54 @@ void TestRuntimeReviewerReload() {
   AgentHarness harness = {};
   CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
 
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
-  rt.SettingsPath = SV(path);
-  rt.ModelCatalog = &catalog;
-  rt.ProviderInfo = provider;
-  rt.CurrentModel = chatModel;
-  rt.Harness = &harness;
-  rt.WorkingDirectory = create.WorkingDirectory;
-  rt.AgentDirectory = create.WorkingDirectory;
-  rt.TrustOverride = ProjectTrustOverride::Untrusted;
+  FrontendFixture fixtureView = {};
+  Frontend& rt = fixtureView.Init(&arena);
+  rt.App->SettingsPath = SV(path);
+  rt.App->ModelCatalog = &catalog;
+  rt.Session->ProviderInfo = provider;
+  rt.Session->Harness = &harness;
+  rt.Session->Project->WorkingDirectory = create.WorkingDirectory;
+  rt.App->AgentDirectory = create.WorkingDirectory;
+  rt.App->TrustOverride = ProjectTrustOverride::Untrusted;
   PromptContext prompt = {};
-  rt.Prompt = &prompt;
-  PromptContextOptions options = {};
-  options.WorkingDirectory = rt.WorkingDirectory;
-  options.AgentDirectory = rt.AgentDirectory;
+  rt.Session->Prompt = &prompt;
+  PromptContextOptions& options = rt.Session->PromptOptions;
+  options.WorkingDirectory = rt.Session->Project->WorkingDirectory;
+  options.AgentDirectory = rt.App->AgentDirectory;
   options.NoContextFiles = true;
   options.NoSkills = true;
   options.NoPromptTemplates = true;
   options.HasExplicitSystemPrompt = true;
   options.ExplicitSystemPrompt = SVL("Reviewer reload test.");
-  RuntimeSetPromptOptions(&rt, &options);
-  RuntimeCommandCapture capture = {};
-  AppCommandUx ux = {&capture, CaptureRuntimeNotice, CaptureRuntimeError};
-  AppCommandHandlers handlers = RuntimeCommandHandlers(&rt);
-  RuntimeDispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
+  CommandCapture capture = {};
+  AppCommandUx ux = {&capture, CaptureCommandNotice, CaptureCommandError};
+  AppCommandHandlers handlers = Frontend_CommandHandlers(&rt);
+  Frontend_DispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
   CHECK_ALL(capture.Errors == 0,
-            StrView_EqCStr(RuntimeReviewerOverride(&rt), "custom/reviewer"),
+            StrView_EqCStr(Frontend_ReviewerOverride(&rt), "custom/reviewer"),
             StrView_EqCStr(harness.Config.PermissionReviewerModel, "custom/reviewer"),
             StrView_EqCStr(harness.Config.ModelInfo.Id, "active-chat"),
             harness.Config.ProviderImpl.Stream == UnexpectedChatStream,
             AgentHarness_GetPermissionMode(&harness) == AgentPermissionMode::Ask);
-  RuntimeDispatchCommand(&rt, SVL("/permissions"), &handlers, &ux);
+  Frontend_DispatchCommand(&rt, SVL("/permissions"), &handlers, &ux);
   CHECK(StrView_Contains(capture.LastNotice, "custom/reviewer (configured)"));
+
+  CHECK(remove(path) == 0);
+  rt.App->Settings.Theme = TuiThemeMode::Dark;
+  rt.App->Settings.Memory = false;
+  Frontend_DispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
+  CHECK_ALL(capture.Errors == 0, !rt.App->Settings.Memory,
+            rt.App->Settings.Theme == TuiThemeMode::Dark,
+            StrView_EqCStr(harness.Config.PermissionReviewerModel, "custom/reviewer"),
+            AgentHarness_GetPermissionMode(&harness) == AgentPermissionMode::Auto);
 
   i32 revision = Atomic_LoadI32(&harness.Permissions.Revision);
   CHECK(ConfigFile_WriteAtomic(
       &arena, SV(path),
       SVL("{\"provider\":\"openrouter\",\"model\":\"settings-chat\","
           "\"permissionMode\":\"ask\",\"permissionReviewerModel\":\"jev-latest\"}")));
-  RuntimeDispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
-  CHECK_ALL(capture.Errors == 0, !RuntimeReviewerOverride(&rt).Length,
+  Frontend_DispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
+  CHECK_ALL(capture.Errors == 0, !Frontend_ReviewerOverride(&rt).Length,
             StrView_Eq(harness.Config.PermissionReviewerModel,
                        PermissionReviewer_ModelId(provider, {})),
             Atomic_LoadI32(&harness.Permissions.Revision) > revision);
@@ -821,7 +952,7 @@ void TestRuntimeReviewerReload() {
     StrBuf_AppendCStr(&content, invalidReviewers[i]);
     StrBuf_AppendChar(&content, '}');
     CHECK(ConfigFile_WriteAtomic(&arena, SV(path), StrBuf_View(&content)));
-    RuntimeDispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
+    Frontend_DispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
     CHECK_ALL(capture.Errors == i + 1, capture.Notices == notices,
               StrView_Contains(capture.LastError, "Settings are malformed"),
               prompt.SystemPrompt.Data == previousPrompt.Data,
@@ -833,7 +964,7 @@ void TestRuntimeReviewerReload() {
   }
 
   PromptContext_Release(&prompt);
-  InteractiveRuntime_Release(&rt);
+  fixtureView.Release();
   CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
   sessions.Close(sessions.Ctx);
   remove(path);
@@ -845,10 +976,10 @@ void TestRuntimeReviewerReload() {
   ArenaRelease(&arena);
 }
 
-void TestRuntimeSelectionPrecedence() {
+void TestAppSelectionPrecedence() {
   Arena arena = ArenaCreate();
-  const char* dir = "clippi_runtime_selection_test";
-  const char* path = "clippi_runtime_selection_test/settings.json";
+  const char* dir = "clippi_frontend_selection_test";
+  const char* path = "clippi_frontend_selection_test/settings.json";
   remove(path);
 #if defined(_WIN32)
   _rmdir(dir);
@@ -858,8 +989,8 @@ void TestRuntimeSelectionPrecedence() {
 
   Catalog catalog = MakeTestCatalog(&arena);
   const ProviderEntry* defaultProvider = DefaultTestProvider(&catalog);
-  RuntimeSelection defaults =
-      LoadRuntimeSelection(&arena, &catalog, SV(path), nullptr);
+  AppSelection defaults =
+      Application_LoadSelection(&arena, &catalog, SV(path), nullptr);
   CHECK_ALL(defaults.ProviderInfo == defaultProvider,
             StrView_Eq(defaults.ModelId, defaults.ProviderInfo->DefaultModel),
             defaults.Settings.PermissionMode == AgentPermissionMode::Auto,
@@ -872,34 +1003,34 @@ void TestRuntimeSelectionPrecedence() {
           "\"permissionMode\":\"yolo\","
           "\"permissionReviewerModels\":{\"openrouter\":\"custom/reviewer\"},"
           "\"yoloAcknowledged\":true}")));
-  RuntimeSelection configured =
-      LoadRuntimeSelection(&arena, &catalog, SV(path), "override");
+  AppSelection configured =
+      Application_LoadSelection(&arena, &catalog, SV(path), "override");
   CHECK_ALL(StrView_EqCStr(configured.ModelId, "override"),
             configured.Settings.PermissionMode == AgentPermissionMode::Yolo,
             StrView_EqCStr(ProviderModelChoice_Find(&configured.Settings.PermissionReviewerModels, SVL("openrouter")), "custom/reviewer"),
             configured.Settings.YoloAcknowledged);
 
   bool unknownProvider = false;
-  RuntimeSelection switched = LoadRuntimeSelection(
+  AppSelection switched = Application_LoadSelection(
       &arena, &catalog, SV(path), nullptr, "openai", &unknownProvider);
   CHECK_ALL(!unknownProvider, switched.ProviderInfo != nullptr,
             StrView_EqCStr(switched.ProviderInfo->Id, "openai"),
             StrView_Eq(switched.ModelId, switched.ProviderInfo->DefaultModel));
 
-  RuntimeSelection switchedModel = LoadRuntimeSelection(
+  AppSelection switchedModel = Application_LoadSelection(
       &arena, &catalog, SV(path), "gpt-custom", "openai", &unknownProvider);
   CHECK_ALL(!unknownProvider, switchedModel.ProviderInfo != nullptr,
             StrView_EqCStr(switchedModel.ProviderInfo->Id, "openai"),
             StrView_EqCStr(switchedModel.ModelId, "gpt-custom"));
 
-  RuntimeSelection splitModel = LoadRuntimeSelection(
+  AppSelection splitModel = Application_LoadSelection(
       &arena, &catalog, SV(path), "anthropic/claude-sonnet-4-5", nullptr,
       &unknownProvider);
   CHECK_ALL(!unknownProvider, splitModel.ProviderInfo != nullptr,
             StrView_EqCStr(splitModel.ProviderInfo->Id, "anthropic"),
             StrView_EqCStr(splitModel.ModelId, "claude-sonnet-4-5"));
 
-  RuntimeSelection badProvider = LoadRuntimeSelection(
+  AppSelection badProvider = Application_LoadSelection(
       &arena, &catalog, SV(path), nullptr, "no-such-provider", &unknownProvider);
   CHECK_ALL(unknownProvider, badProvider.ProviderInfo == nullptr);
 
@@ -907,14 +1038,14 @@ void TestRuntimeSelectionPrecedence() {
       &arena, SV(path),
       SVL("{\"provider\":\"openrouter\",\"model\":\"configured\","
           "\"permissionReviewerModel\":\"jev-1.12.0\"}")));
-  RuntimeSelection retired =
-      LoadRuntimeSelection(&arena, &catalog, SV(path), nullptr);
+  AppSelection retired =
+      Application_LoadSelection(&arena, &catalog, SV(path), nullptr);
   CHECK_ALL(StrView_EqCStr(retired.ModelId, "configured"),
             !retired.Settings.PermissionReviewerModels.Count);
 
   CHECK(ConfigFile_WriteAtomic(&arena, SV(path), SVL("{bad")));
-  RuntimeSelection malformed =
-      LoadRuntimeSelection(&arena, &catalog, SV(path), nullptr);
+  AppSelection malformed =
+      Application_LoadSelection(&arena, &catalog, SV(path), nullptr);
   CHECK_ALL(malformed.ProviderInfo == defaultProvider,
             StrView_Eq(malformed.ModelId, malformed.ProviderInfo->DefaultModel),
             malformed.Settings.PermissionMode == AgentPermissionMode::Auto,
@@ -929,13 +1060,13 @@ void TestRuntimeSelectionPrecedence() {
   ArenaRelease(&arena);
 }
 
-void TestRuntimeAskUserNonInteractive() {
+void TestFrontendAskUserNonInteractive() {
   Arena arena = ArenaCreate();
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
+  FrontendFixture fixtureView = {};
+  Frontend& rt = fixtureView.Init(&arena);
   rt.Interactive = false;
 
-  AgentAskUser ask = RuntimeAskUser(&rt);
+  AgentAskUser ask = Frontend_AskUser(&rt);
   CHECK_ALL(ask.User == &rt, ask.Ask != nullptr);
 
   StrView choices[] = {SVL("Continue"), SVL("Stop")};
@@ -956,7 +1087,7 @@ void TestRuntimeAskUserNonInteractive() {
   response = AgentAskUser_Invoke(&ask, &arena, &empty);
   CHECK(response.Status == AgentAskStatus::Unavailable);
 
-  InteractiveRuntime_Release(&rt);
+  fixtureView.Release();
   ArenaRelease(&arena);
 }
 
@@ -999,10 +1130,10 @@ void TestEventPumpTranscriptLifecycle() {
   LineEdit_InsertText(&tui.Edit, SVL("draft"));
   usize baseline = arena.Used;
   HarnessEventPump pump = {};
-  HarnessEventSink sink = {&tui, TuiBridge_HarnessEvent};
+  HarnessEventSink sink = TuiBridge_Sink(&tui);
   CHECK(SessionResult_IsOk(
-      StartHarnessEventPump(&harness, sink, &tui, &pump)));
-  CHECK_ALL(pump.Started, arena.Used == baseline,
+      StartHarnessEventPump(&harness, sink, &pump)));
+  CHECK_ALL(pump.Worker.Started, arena.Used == baseline,
             tui.Model.Entries.Count == 3);
   if (tui.Model.Entries.Count == 3) {
     CHECK(StrView_EqCStr(
@@ -1012,7 +1143,7 @@ void TestEventPumpTranscriptLifecycle() {
     CHECK(tui.Model.Entries.Data[2].Kind == EntryKind::Footer);
   }
 
-  if (pump.Started) {
+  if (pump.Worker.Started) {
     Tui_CommandNotice(&tui, SVL("stale display"));
     Mutex_Lock(&pump.WatchGuard);
     Mutex_Lock(&pump.Watch.Lock);
@@ -1034,32 +1165,24 @@ void TestEventPumpTranscriptLifecycle() {
               pump.CompletionMem.Base == nullptr);
   }
 
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
-  rt.Harness = &harness;
-  rt.EventSink = sink;
-  rt.EventPump = &pump;
-  rt.TuiView = &tui;
   for (u32 i = 0; i < 3; i++) {
     Tui_CommandNotice(&tui, SVL("old session"));
-    CHECK(RuntimeRestartWatch(&rt, nullptr));
+    CHECK(SessionResult_IsOk(StartHarnessEventPump(&harness, sink, &pump)));
     CHECK_ALL(arena.Used == baseline, tui.Model.Entries.Count == 3,
               StrView_EqCStr(LineEdit_Text(&tui.Edit), "draft"));
     StopHarnessEventPump(&pump);
   }
-  InteractiveRuntime_Release(&rt);
 
   HarnessEventSink quiet = {};
   CHECK(SessionResult_IsOk(
-      StartHarnessEventPump(&harness, quiet, nullptr, &pump)));
+      StartHarnessEventPump(&harness, quiet, &pump)));
   CHECK_ALL(arena.Used == baseline, pump.Watch.Mem.Used == 0);
   StopHarnessEventPump(&pump);
   CHECK(harness.WatcherCount == 0);
   CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
   CHECK(!SessionResult_IsOk(
-      StartHarnessEventPump(&harness, quiet, &tui, &pump)));
-  CHECK_ALL(!pump.Started, !pump.Watch.Initialized,
-            !pump.WatchGuardInitialized, pump.CompletionMem.Base == nullptr,
+      StartHarnessEventPump(&harness, sink, &pump)));
+  CHECK_ALL(!pump.Worker.Started, !pump.Watch.Initialized, pump.CompletionMem.Base == nullptr,
             arena.Used == baseline);
   Tui_Stop(&tui);
   sessions.Close(sessions.Ctx);
@@ -1278,7 +1401,7 @@ void TestJsonOutput() {
   SessionResult run = AgentHarness_Run(&harness, SVL("write failure"));
   CHECK(Atomic_LoadI32(&burst.Emitted) < (i32)burst.Count);
   CHECK_ALL(output.Failure.Status == SessionStatus::IoError,
-            Atomic_LoadI32(&harness.AbortFlag) != 0);
+            Atomic_LoadI32(harness.Run.Abort()) != 0);
   CHECK(FinishHarnessJsonOutput(&output, run).Status == SessionStatus::IoError);
   CHECK_ALL(capture.Writes == capture.FailAt, capture.Results == 1,
             output.Scratch.Base == nullptr);
@@ -1369,7 +1492,7 @@ void TestJsonOutput() {
 namespace {
 
 struct SecretCommandRun {
-  InteractiveRuntime* Runtime;
+  Frontend* View;
   AppCommandUx Ux;
   StrView Command;
   AppCommandHandlerResult EntryResult;
@@ -1379,11 +1502,11 @@ struct SecretCommandRun {
 void RunSecretCommand(void* user) {
   SecretCommandRun* run = (SecretCommandRun*)user;
   if (run->DirectEntry) {
-    run->EntryResult = RuntimeEnterApiKey(run->Runtime, SVL("synthetic-provider"),
+    run->EntryResult = Frontend_EnterApiKey(run->View, SVL("synthetic-provider"),
         SVL("Synthetic provider API key"), SVL("Authentication"), &run->Ux);
   } else {
-    AppCommandHandlers handlers = RuntimeCommandHandlers(run->Runtime);
-    RuntimeDispatchCommand(run->Runtime, run->Command, &handlers, &run->Ux);
+    AppCommandHandlers handlers = Frontend_CommandHandlers(run->View);
+    Frontend_DispatchCommand(run->View, run->Command, &handlers, &run->Ux);
   }
 }
 
@@ -1472,20 +1595,20 @@ u32 ModalOptionCount(Tui* tui) {
   return count;
 }
 
-void TestRuntimeAskUserFreeText() {
+void TestFrontendAskUserFreeText() {
   Arena arena = ArenaCreate();
   Arena tuiArena = ArenaCreate();
   Tui tui = {};
   TuiOpts options = {};
   Tui_InitModel(&tui, &tuiArena, options);
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
+  FrontendFixture fixtureView = {};
+  Frontend& rt = fixtureView.Init(&arena);
   rt.Interactive = true;
   rt.TuiView = &tui;
 
   StrView choices[] = {SVL("Postgres"), SVL("SQLite")};
   AskRun run = {};
-  run.Ask = RuntimeAskUser(&rt);
+  run.Ask = Frontend_AskUser(&rt);
   run.Request.Question = SVL("Which database?");
   run.Request.Choices = choices;
   run.Request.ChoiceCount = 2;
@@ -1539,7 +1662,7 @@ void TestRuntimeAskUserFreeText() {
   CHECK(run.Response.Status == AgentAskStatus::Declined);
 
   ArenaRelease(&run.Mem);
-  InteractiveRuntime_Release(&rt);
+  fixtureView.Release();
   Tui_Stop(&tui);
   ArenaRelease(&tuiArena);
   ArenaRelease(&arena);
@@ -1586,18 +1709,17 @@ void TestSecretSettingsCommands() {
   TuiOpts options = {};
   options.ModelName = model.Id;
   Tui_InitModel(&tui, &tuiArena, options);
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
-  rt.AuthPath = SV(authPath);
-  rt.SettingsPath = SV(settingsPath);
-  rt.ModelCatalog = &catalog;
-  rt.ProviderInfo = provider;
-  rt.CurrentModel = model;
-  rt.Harness = &harness;
-  rt.Sessions = &sessions;
+  FrontendFixture fixtureView = {};
+  Frontend& rt = fixtureView.Init(&arena);
+  rt.App->AuthPath = SV(authPath);
+  rt.App->SettingsPath = SV(settingsPath);
+  rt.App->ModelCatalog = &catalog;
+  rt.Session->ProviderInfo = provider;
+  rt.Session->Harness = &harness;
+  rt.App->Sessions = &sessions;
   rt.TuiView = &tui;
-  RuntimeCommandCapture capture = {};
-  AppCommandUx ux = {&capture, CaptureRuntimeNotice, CaptureRuntimeError};
+  CommandCapture capture = {};
+  AppCommandUx ux = {&capture, CaptureCommandNotice, CaptureCommandError};
   SecretCommandRun run = {&rt, ux, {}, {}, true};
   Thread worker = {};
   Credential read = {};
@@ -1642,7 +1764,7 @@ void TestSecretSettingsCommands() {
   } else {
     StopSettingsWorker(&tui, &worker);
   }
-  CHECK_ALL(capture.Errors == 1, StrView_EqCStr(RuntimeReviewerOverride(&rt), "custom/reviewer"),
+  CHECK_ALL(capture.Errors == 1, StrView_EqCStr(Frontend_ReviewerOverride(&rt), "custom/reviewer"),
             StrView_EqCStr(harness.Config.PermissionReviewerModel, "custom/reviewer"));
   AppSettings saved = {};
   CHECK(AppSettings_Load(&fixture, SV(settingsPath), &saved) == AppSettingsLoadResult::Success);
@@ -1651,11 +1773,11 @@ void TestSecretSettingsCommands() {
   CHECK(ConfigFile_ReadAll(&fixture, SV(settingsPath), &settings) == ConfigFileReadResult::Success);
   CHECK(!StrView_Contains(settings, "synthetic-private-key"));
 
-  AppCommandHandlers handlers = RuntimeCommandHandlers(&rt);
+  AppCommandHandlers handlers = Frontend_CommandHandlers(&rt);
   i32 revision = Atomic_LoadI32(&harness.Permissions.Revision);
-  RuntimeDispatchCommand(&rt, SVL("/permissions key synthetic-private-key-inline"), &handlers, &ux);
+  Frontend_DispatchCommand(&rt, SVL("/permissions key synthetic-private-key-inline"), &handlers, &ux);
   CHECK(!StrView_Contains(capture.LastError, "synthetic-private-key"));
-  RuntimeDispatchCommand(&rt, SVL("/auth synthetic-private-key-inline"), &handlers, &ux);
+  Frontend_DispatchCommand(&rt, SVL("/auth synthetic-private-key-inline"), &handlers, &ux);
   CHECK(!StrView_Contains(capture.LastError, "synthetic-private-key"));
   CHECK_ALL(Atomic_LoadI32(&harness.Permissions.Revision) == revision,
             rt.PendingPrompt.Length == 0);
@@ -1667,7 +1789,7 @@ void TestSecretSettingsCommands() {
             !ArenaContainsSyntheticKey(&tui.SessionMem));
 
   Tui_Stop(&tui);
-  InteractiveRuntime_Release(&rt);
+  fixtureView.Release();
   AgentHarness_Close(&harness);
   MemoryRepository_Destroy(&memory);
   remove(authPath);
@@ -1944,16 +2066,13 @@ void TestAuthAndModelCommands() {
   const ProviderEntry* provB = &catalog.Providers.Data[1];
   const ProviderEntry* provLocal = &catalog.Providers.Data[2];
 
-  AppAuth appAuth = {};
-  appAuth.Mem = &arena;
-  appAuth.Path = SV(authPath);
-  appAuth.ModelCatalog = &catalog;
+  AppAuth appAuth(SV(authPath), &catalog);
 
   AgentHarnessConfig config = {};
   config.ModelInfo = provA->Models.Data[0];
   config.ProviderImpl = TestChatProvider(&arena, provA);
   config.AuthUser = &appAuth;
-  config.ResolveAuth = AppResolveAuth;
+  config.ResolveAuth = AppAuth_Resolve;
   AgentHarness harness = {};
   CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
 
@@ -1962,20 +2081,19 @@ void TestAuthAndModelCommands() {
   options.ModelName = provA->Models.Data[0].Id;
   Tui_InitModel(tui, &tuiArena, options);
 
-  InteractiveRuntime rt = {};
-  InteractiveRuntime_Init(&rt, &arena);
-  rt.AuthPath = SV(authPath);
-  rt.SettingsPath = SV(settingsPath);
-  rt.ModelCatalog = &catalog;
-  rt.ProviderInfo = provA;
-  rt.CurrentModel = provA->Models.Data[0];
-  rt.Harness = &harness;
-  rt.Sessions = &sessions;
+  FrontendFixture fixtureView = {};
+  Frontend& rt = fixtureView.Init(&arena);
+  rt.App->AuthPath = SV(authPath);
+  rt.App->SettingsPath = SV(settingsPath);
+  rt.App->ModelCatalog = &catalog;
+  rt.Session->ProviderInfo = provA;
+  rt.Session->Harness = &harness;
+  rt.App->Sessions = &sessions;
   rt.TuiView = tui;
-  rt.Auth = &appAuth;
+  rt.App->Auth = &appAuth;
 
-  RuntimeCommandCapture capture = {};
-  AppCommandUx ux = {&capture, CaptureRuntimeNotice, CaptureRuntimeError};
+  CommandCapture capture = {};
+  AppCommandUx ux = {&capture, CaptureCommandNotice, CaptureCommandError};
   SecretCommandRun run = {&rt, ux, {}, {}, false};
   Thread worker = {};
 
@@ -1995,8 +2113,8 @@ void TestAuthAndModelCommands() {
     StopSettingsWorker(tui, &worker);
   }
   Credential checkCred = {};
-  CHECK_ALL(rt.ProviderInfo == provA,
-            StrView_EqCStr(rt.CurrentModel.Id, "model-a1"),
+  CHECK_ALL(rt.Session->ProviderInfo == provA,
+            StrView_EqCStr(harness.Config.ModelInfo.Id, "model-a1"),
             !AuthStore_ReadProvider(&fixture, SV(authPath), SVL("prov-b"), &checkCred));
 
   capture = {};
@@ -2016,8 +2134,8 @@ void TestAuthAndModelCommands() {
   }
   CHECK(AuthStore_ReadProvider(&fixture, SV(authPath), SVL("prov-b"), &checkCred));
   CHECK_ALL(capture.Errors == 0,
-            rt.ProviderInfo == provB,
-            StrView_EqCStr(rt.CurrentModel.Id, "model-b2"),
+            rt.Session->ProviderInfo == provB,
+            StrView_EqCStr(harness.Config.ModelInfo.Id, "model-b2"),
             StrView_Contains(capture.LastNotice, "Using Provider B model 'model-b2'."),
             StrView_EqCStr(checkCred.ApiKey, "sk-prov-b-secret"));
   AppSettings saved = {};
@@ -2039,8 +2157,8 @@ void TestAuthAndModelCommands() {
   CHECK_ALL(capture.Errors == 0,
             StrView_EqCStr(capture.LastNotice, "Signed out of Provider A."),
             !AuthStore_ReadProvider(&fixture, SV(authPath), SVL("prov-a"), &checkCred),
-            rt.ProviderInfo == provB,
-            StrView_EqCStr(rt.CurrentModel.Id, "model-b2"));
+            rt.Session->ProviderInfo == provB,
+            StrView_EqCStr(harness.Config.ModelInfo.Id, "model-b2"));
 
   capture = {};
   run.Command = SVL("/auth");
@@ -2059,8 +2177,8 @@ void TestAuthAndModelCommands() {
             StrView_EqCStr(capture.LastNotice,
                            "Signed in to Provider A. Run /model to switch to it."),
             StrView_EqCStr(checkCred.ApiKey, "sk-prov-a-updated"),
-            rt.ProviderInfo == provB,
-            StrView_EqCStr(rt.CurrentModel.Id, "model-b2"));
+            rt.Session->ProviderInfo == provB,
+            StrView_EqCStr(harness.Config.ModelInfo.Id, "model-b2"));
 
   capture = {};
   run.Command = SVL("/model");
@@ -2072,8 +2190,8 @@ void TestAuthAndModelCommands() {
   } else {
     StopSettingsWorker(tui, &worker);
   }
-  CHECK_ALL(capture.Errors == 0, rt.ProviderInfo == provLocal,
-            StrView_EqCStr(rt.CurrentModel.Id, "local-1"));
+  CHECK_ALL(capture.Errors == 0, rt.Session->ProviderInfo == provLocal,
+            StrView_EqCStr(harness.Config.ModelInfo.Id, "local-1"));
 
   capture = {};
   run.Command = SVL("/auth");
@@ -2088,7 +2206,7 @@ void TestAuthAndModelCommands() {
             StrView_EqCStr(capture.LastNotice,
                            "Local does not require authentication."));
 
-  InteractiveRuntime_Release(&rt);
+  fixtureView.Release();
   CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
   sessions.Close(sessions.Ctx);
   Fs_RemoveTree(&arena, SV(dir));
@@ -2102,21 +2220,22 @@ void TestAuthAndModelCommands() {
 void TestApp() {
   TestSessionProjectKey();
   TestProjectKeyComparison();
-  TestRuntimeCommandArena();
-  TestRuntimeSetPromptOptions();
-  TestRuntimePersistSettings();
-  TestRuntimePermissionCommandEdges();
-  TestRuntimeRefreshPermissionReviewer();
-  TestRuntimeReviewerFollowsProvider();
-  TestRuntimeReviewerReload();
-  TestRuntimeSelectionPrecedence();
+  TestFrontendCommandArena();
+  TestSessionPromptOptions();
+  TestFrontendPersistSettings();
+  TestFrontendPermissionCommandEdges();
+  TestFrontendRefreshPermissionReviewer();
+  TestFrontendReviewerFollowsProvider();
+  TestIndependentSessions();
+  TestFrontendReviewerReload();
+  TestAppSelectionPrecedence();
   TestCliOverridesAndPromptInput();
-  TestRuntimeAskUserNonInteractive();
+  TestFrontendAskUserNonInteractive();
   TestEventPumpTranscriptLifecycle();
   TestJsonOutput();
   TestSecretSettingsCommands();
   TestAuthAndModelCommands();
-  TestRuntimeAskUserFreeText();
+  TestFrontendAskUserFreeText();
   TestPlainTextInputPrivacy();
   TestConfigPaths();
   TestTrustChoiceMenu();

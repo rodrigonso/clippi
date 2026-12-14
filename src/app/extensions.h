@@ -17,6 +17,7 @@ struct AppExtension {
   void* User;
   AgentHarnessHooks Hooks;
   void (*SessionChanged)(void* user, const AppSessionContext* session);
+  void (*Activated)(void* user);
   void (*OnEvent)(void* user, const AgentHarnessEvent* event);
   void (*Shutdown)(void* user);
 };
@@ -27,6 +28,7 @@ struct AppExtensions {
   AppExtension Items[APP_EXTENSION_CAPACITY];
   u32 Count;
   AgentHookChain Chain;
+  bool Active;
   bool ShutDown;
 };
 
@@ -36,5 +38,6 @@ AgentHarnessHooks AppExtensions_Hooks(AppExtensions* extensions);
 
 void AppExtensions_SessionChanged(AppExtensions* extensions,
                                   const AppSessionContext* session);
+void AppExtensions_Activate(AppExtensions* extensions);
 void AppExtensions_OnEvent(AppExtensions* extensions, const AgentHarnessEvent* event);
 void AppExtensions_Shutdown(AppExtensions* extensions);

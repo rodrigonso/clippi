@@ -1,4 +1,3 @@
-# group|name|function|source (without .cpp)|tag|description
 core|arena|TestArena|test_base|TagDefault|arena allocator
 core|array|TestArray|test_base|TagDefault|dynamic array
 core|str|TestStr|test_base|TagDefault|string views and builders

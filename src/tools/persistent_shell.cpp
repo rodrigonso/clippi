@@ -498,23 +498,6 @@ void PersistentShellManager_Destroy(PersistentShellManager* mgr) {
   ArenaRelease(&mem);
 }
 
-static void PersistentShellExt_SessionChanged(void* user,
-                                              const AppSessionContext*) {
-  PersistentShellManager_KillAll((PersistentShellManager*)user);
-}
-
-static void PersistentShellExt_Shutdown(void* user) {
-  PersistentShellManager_KillAll((PersistentShellManager*)user);
-}
-
-AppExtension PersistentShellExtension_Make(PersistentShellManager* manager) {
-  AppExtension ext = {};
-  ext.User = manager;
-  ext.SessionChanged = PersistentShellExt_SessionChanged;
-  ext.Shutdown = PersistentShellExt_Shutdown;
-  return ext;
-}
-
 static bool PersistentShellDescribePermission(void* ctx, Arena* arena,
                                               const ToolArgs* args,
                                               const ToolPermissionScope* scope,
@@ -732,8 +715,8 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     Mutex_Unlock(&mgr->Lock);
 
     StrBuf spawnErr = StrBuf_Make(&work, 128);
-    ExecProcess* proc =
-        Exec_ProcessStart(command, sandboxActive ? &sandbox : nullptr, &spawnErr);
+    ExecProcess* proc = Exec_ProcessStart(shell ? shell->WorkingDirectory : StrView{},
+                                          command, sandboxActive ? &sandbox : nullptr, &spawnErr);
     if (!proc) {
       Mutex_Lock(&mgr->Lock);
       Arena ringMem = slot->RingMem;

@@ -9,22 +9,17 @@ bool Active(const MemoryExtension* memory) {
 }
 
 void ApplyWritableRoots(MemoryExtension* memory) {
-  if (!memory->Harness) return;
-  AgentHarness_SetWritableRoots(memory->Harness, memory->WritableRoots,
-                                Active(memory) ? 1 : 0);
+  AgentHarness_SetWritableRoots(memory->Harness, &memory->Pages, Active(memory) ? 1 : 0);
 }
 
 void SessionChanged(void* user, const AppSessionContext* session) {
   MemoryExtension* memory = (MemoryExtension*)user;
   ArenaReset(&memory->Mem);
   memory->Location = {};
-  memory->Root = {};
   memory->Pages = {};
-  memory->WritableRoots[0] = {};
   memory->Session = {};
   memory->JournaledMs = 0;
-  memory->WorkingDirectory = StrView_Dup(&memory->Mem, session->WorkingDirectory);
-  if (Wiki_Locate(&memory->Mem, memory->Store, memory->WorkingDirectory,
+  if (Wiki_Locate(&memory->Mem, memory->Store, session->WorkingDirectory,
                   &memory->Location) &&
       Fs_MkdirP(&memory->Mem, memory->Location.Pages)) {
     StrView root = Fs_PermissionPath(&memory->Mem, memory->Location.Root,
@@ -35,20 +30,18 @@ void SessionChanged(void* user, const AppSessionContext* session) {
                                         memory->Location.Journal);
     StrView dreamDir = Fs_PermissionPath(&memory->Mem, memory->Location.Root,
                                          memory->Location.DreamDir);
-    memory->Root = root;
     if (root.Length && pages.Length && Fs_PathContained(root, pages) &&
         !Fs_PathEquals(root, pages) &&
         (!journal.Length || !Fs_PathContained(pages, journal)) &&
         (!dreamDir.Length || !Fs_PathContained(pages, dreamDir))) {
       memory->Pages = pages;
-      memory->WritableRoots[0] = pages;
     }
   }
   if (session->SessionId.Length) {
     memory->Session.Kind = WikiJournalKind::Session;
     memory->Session.SessionId = StrView_Dup(&memory->Mem, session->SessionId);
     memory->Session.ProjectKey = StrView_Dup(&memory->Mem, session->ProjectKey);
-    memory->Session.WorkingDirectory = memory->WorkingDirectory;
+    memory->Session.WorkingDirectory = StrView_Dup(&memory->Mem, session->WorkingDirectory);
     memory->Session.TranscriptPath =
         StrView_Dup(&memory->Mem, session->TranscriptPath);
   }

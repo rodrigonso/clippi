@@ -265,7 +265,6 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
   CHECK(Contains(upd2.Context.Data[4].Content.Data[0].Text,
                  "cached prefix kept 0/3"));
 
-  // Tail-only edit preserving indices 0..1 while pruning bloated tool result at index 2.
   Array<Message> msgs3 = upd2.Context;
   CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
       app.Hooks.User, arena, AgentTurnKind::Run, DurableId{}, &msgs3)));

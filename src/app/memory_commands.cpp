@@ -8,9 +8,9 @@
 
 namespace {
 
-bool CurrentWiki(InteractiveRuntime* rt, Arena* arena, WikiLocation* out) {
-  StrView store = rt->Memory ? rt->Memory->Store : Wiki_DefaultStore(arena);
-  return Wiki_Locate(arena, store, rt->WorkingDirectory, out);
+bool CurrentWiki(Frontend* rt, Arena* arena, WikiLocation* out) {
+  StrView store = rt->Session->Memory ? rt->Session->Memory->Store : Wiki_DefaultStore(arena);
+  return Wiki_Locate(arena, store, rt->Session->Project->WorkingDirectory, out);
 }
 
 AppCommandHandlerResult Failed(StrView message) {
@@ -21,31 +21,31 @@ AppCommandHandlerResult Succeeded(StrView message) {
   return AppCommandHandlerResult{AppCommandHandlerStatus::Success, message};
 }
 
-AppCommandHandlerResult SetMemory(InteractiveRuntime* rt, bool enabled) {
-  if (!rt->Harness || rt->Harness->Running)
+AppCommandHandlerResult SetMemory(Frontend* rt, bool enabled) {
+  if (!rt->Session->Harness || rt->Session->Harness->Running)
     return Failed(SVL("Memory can only be switched while the agent is idle."));
-  bool previous = rt->MemoryEnabled;
-  rt->MemoryEnabled = enabled;
-  MemoryExtension_SetEnabled(rt->Memory, enabled);
+  bool previous = rt->App->Settings.Memory;
+  rt->App->Settings.Memory = enabled;
+  AppSession_SetMemoryEnabled(rt->Session, enabled);
   StrBuf error = StrBuf_Make(&rt->CommandMem, 160);
-  if (!RuntimeRebuildPrompt(rt, &error)) {
-    rt->MemoryEnabled = previous;
-    MemoryExtension_SetEnabled(rt->Memory, previous);
+  if (!AppSession_RebuildPrompt(rt->Session, &error)) {
+    rt->App->Settings.Memory = previous;
+    AppSession_SetMemoryEnabled(rt->Session, previous);
     return Failed(StrBuf_View(&error));
   }
   StrBuf message = StrBuf_Make(&rt->CommandMem, 160);
   StrBuf_AppendCStr(&message, enabled ? "Memory wiki on." : "Memory wiki off.");
-  if (!rt->Memory)
+  if (!rt->Session->Memory)
     StrBuf_AppendCStr(&message, " It stays off for this run (--no-memory or CLIPPI_NO_MEMORY).");
-  if (!RuntimePersistSettings(rt)) {
+  if (!Frontend_PersistSettings(rt)) {
     StrBuf_AppendCStr(&message, " Settings could not be saved.");
     return Failed(StrBuf_View(&message));
   }
   return Succeeded(StrBuf_View(&message));
 }
 
-AppCommandHandlerResult Restore(InteractiveRuntime* rt, const WikiLocation* location) {
-  if (!rt->Harness || rt->Harness->Running)
+AppCommandHandlerResult Restore(Frontend* rt, const WikiLocation* location) {
+  if (!rt->Session->Harness || rt->Session->Harness->Running)
     return Failed(SVL("Memory can only be restored while the agent is idle."));
   u32 pages = 0;
   StrView snapshot = {};
@@ -60,7 +60,7 @@ AppCommandHandlerResult Restore(InteractiveRuntime* rt, const WikiLocation* loca
       break;
   }
   StrBuf error = StrBuf_Make(&rt->CommandMem, 160);
-  bool rebuilt = RuntimeRebuildPrompt(rt, &error);
+  bool rebuilt = AppSession_RebuildPrompt(rt->Session, &error);
   StrBuf message = StrBuf_Make(&rt->CommandMem, 160);
   StrBuf_AppendCStr(&message, "Restored ");
   StrBuf_AppendU64(&message, pages);
@@ -71,7 +71,7 @@ AppCommandHandlerResult Restore(InteractiveRuntime* rt, const WikiLocation* loca
   return Succeeded(StrBuf_View(&message));
 }
 
-AppCommandHandlerResult Status(InteractiveRuntime* rt, const WikiLocation* location) {
+AppCommandHandlerResult Status(Frontend* rt, const WikiLocation* location) {
   Arena* arena = &rt->CommandMem;
   MemoryStats stats = {};
   Wiki_CountPages(arena, location->Pages, &stats);
@@ -80,8 +80,8 @@ AppCommandHandlerResult Status(InteractiveRuntime* rt, const WikiLocation* locat
 
   StrBuf message = StrBuf_Make(arena, 1024);
   StrBuf_AppendCStr(&message, "Memory: ");
-  StrBuf_AppendCStr(&message, !rt->MemoryEnabled ? "off"
-                              : rt->Memory       ? "on"
+  StrBuf_AppendCStr(&message, !rt->App->Settings.Memory ? "off"
+                              : rt->Session->Memory       ? "on"
                                                  : "off for this run");
   StrBuf_AppendCStr(&message, "\nRepository: ");
   StrBuf_Append(&message, location->Repository);
@@ -124,9 +124,9 @@ AppCommandHandlerResult Status(InteractiveRuntime* rt, const WikiLocation* locat
   return Succeeded(StrBuf_View(&message));
 }
 
-StrView StartDream(InteractiveRuntime* rt) {
-  if (!rt->Memory || !rt->MemoryEnabled) return SVL("Memory is off; run /memory on first.");
-  if (!Dream_SpawnBackground(&rt->CommandMem, rt->WorkingDirectory))
+StrView StartDream(Frontend* rt) {
+  if (!rt->Session->Memory || !rt->App->Settings.Memory) return SVL("Memory is off; run /memory on first.");
+  if (!Dream_SpawnBackground(&rt->CommandMem, rt->Session->Project->WorkingDirectory))
     return SVL("Dreaming could not be started.");
   return {};
 }
@@ -204,15 +204,15 @@ StrView WatchResult(Arena* arena, DreamWatchState state, const DreamProgress* pr
   }
 }
 
-AppCommandHandlerResult Watch(InteractiveRuntime* rt, const AppCommandUx* ux,
+AppCommandHandlerResult Watch(Frontend* rt, const AppCommandUx* ux,
                               const WikiLocation* location) {
   Tui* tui = rt->TuiView;
   if (!tui)
     return Failed(SVL("Watching a dream needs the full-screen TUI; run clippi --dream "
                       "to dream in the foreground."));
-  if (!rt->JsonlSessions)
+  if (!rt->App->JsonlSessions)
     return Failed(SVL("Watching a dream needs session storage, which --no-session turns off."));
-  if (!rt->Harness || rt->Harness->Running)
+  if (!rt->Session->Harness || rt->Session->Harness->Running)
     return Failed(SVL("A dream can only be watched while the agent is idle."));
   Arena* arena = &rt->CommandMem;
   bool running = false;
@@ -226,14 +226,14 @@ AppCommandHandlerResult Watch(InteractiveRuntime* rt, const AppCommandUx* ux,
   }
 
   JsonlRepository reader = {};
-  JsonlRepository_Init(&reader, rt->JsonlSessions->Root);
+  JsonlRepository_Init(&reader, rt->App->JsonlSessions->Root);
   Arena scratch = ArenaCreate();
   DurableId session = {};
   u32 shown = 0;
   u64 logBytes = 0;
   bool settled = false;
   Tui_ReplaceTranscript(tui, nullptr, 0, true);
-  volatile i32* abort = RuntimeBeginOperation(
+  volatile i32* abort = Frontend_BeginOperation(
       rt, ux, SVL("Watching the dream (ctrl+c to return)"), true);
   for (;;) {
     if (!settled) {
@@ -257,18 +257,18 @@ AppCommandHandlerResult Watch(InteractiveRuntime* rt, const AppCommandUx* ux,
         }
         ShowNewMessages(tui, &scratch, &reader, &now, session, &logBytes, &shown);
       }
-      RuntimeSetOperationStatus(rt, ux, WatchStatus(&scratch, state, &now, shown));
+      Frontend_SetOperationStatus(rt, ux, WatchStatus(&scratch, state, &now, shown));
       if (settled && !shown) break;
     }
     if (Atomic_LoadI32(abort) || Tui_SubmissionPending(tui, kWatchPollMs)) break;
   }
-  RuntimeEndOperation(rt);
+  Frontend_EndOperation(rt);
   ArenaRelease(&scratch);
   JsonlRepository_Destroy(&reader);
 
   Arena snapshotMem = ArenaCreate();
   AgentTranscriptSnapshot snapshot = {};
-  if (SessionResult_IsOk(AgentHarness_SnapshotTranscript(&snapshotMem, rt->Harness, 0,
+  if (SessionResult_IsOk(AgentHarness_SnapshotTranscript(&snapshotMem, rt->Session->Harness, 0,
                                                          &snapshot)))
     Tui_ReplaceTranscript(tui, snapshot.Transcript.Data, snapshot.Transcript.Count, true);
   ArenaRelease(&snapshotMem);
@@ -286,7 +286,7 @@ AppCommandHandlerResult Watch(InteractiveRuntime* rt, const AppCommandUx* ux,
 
 AppCommandHandlerResult HandleMemoryCommand(void* user, const AppCommandUx*,
                                             StrView arguments) {
-  InteractiveRuntime* rt = (InteractiveRuntime*)user;
+  Frontend* rt = (Frontend*)user;
   if (StrView_Eq(arguments, SVL("on"))) return SetMemory(rt, true);
   if (StrView_Eq(arguments, SVL("off"))) return SetMemory(rt, false);
   WikiLocation location = {};
@@ -299,7 +299,7 @@ AppCommandHandlerResult HandleMemoryCommand(void* user, const AppCommandUx*,
 
 AppCommandHandlerResult HandleDreamCommand(void* user, const AppCommandUx* ux,
                                            StrView arguments) {
-  InteractiveRuntime* rt = (InteractiveRuntime*)user;
+  Frontend* rt = (Frontend*)user;
   bool watch = StrView_Eq(arguments, SVL("watch"));
   if (arguments.Length && !watch) return Failed(AppCommand_Usage(AppCommandKind::Dream));
   WikiLocation location = {};

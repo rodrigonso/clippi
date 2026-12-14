@@ -325,15 +325,15 @@ void CompleteAgentTurnLocked(AgentHarness* harness, AgentTurnKind turn,
                                metrics);
   ArenaReset(&harness->Work);
   ArenaTrim(&harness->Work, WORK_ARENA_KEEP_BYTES);
-  ArenaReset(&harness->RunMem);
-  ArenaTrim(&harness->RunMem, WORK_ARENA_KEEP_BYTES);
+  ArenaReset(&harness->Run.Mem);
+  ArenaTrim(&harness->Run.Mem, WORK_ARENA_KEEP_BYTES);
   harness->AcceptingSteering = false;
   Atomic_StoreI32(&harness->Running, 0);
 }
 
 void ApplyAcceptedCancellationLocked(AgentHarness* harness,
                                      SessionResult* result) {
-  if (Atomic_LoadI32(&harness->AbortFlag) && result->Status != SessionStatus::IoError &&
+  if (Atomic_LoadI32(harness->Run.Abort()) && result->Status != SessionStatus::IoError &&
       result->Status != SessionStatus::Faulted) {
     *result = SessionResult_Error(SessionStatus::Cancelled,
                                   SVL("operation cancelled"));
@@ -347,7 +347,7 @@ SessionResult AgentHarness_Append(AgentHarness* harness, SessionRecord* records,
   ScopedLock lock(&harness->StateLock);
   if (harness->Faulted)
     return SessionResult_Error(SessionStatus::Faulted, SVL("agent harness is faulted"));
-  if (rejectIfCancelled && Atomic_LoadI32(&harness->AbortFlag))
+  if (rejectIfCancelled && Atomic_LoadI32(harness->Run.Abort()))
     return SessionResult_Error(SessionStatus::Cancelled,
                                SVL("operation cancelled before commit"));
   SessionResult result = count == 1 ? SessionLog_Append(&harness->Log, &records[0])
@@ -578,7 +578,7 @@ SessionResult AgentHarness_Init(AgentHarness* harness, SessionLog log,
   harness->State = ArenaCreate();
   harness->Queued = ArenaCreate();
   harness->Work = ArenaCreate();
-  harness->RunMem = ArenaCreate();
+  harness->Run.Mem = ArenaCreate();
   harness->LastResult = ArenaCreate();
   Mutex_Init(&harness->StateLock);
   Mutex_Init(&harness->WatcherLock);
@@ -649,7 +649,7 @@ SessionResult AgentHarness_Close(AgentHarness* harness) {
   ArenaRelease(&harness->State);
   ArenaRelease(&harness->Queued);
   ArenaRelease(&harness->Work);
-  ArenaRelease(&harness->RunMem);
+  ArenaRelease(&harness->Run.Mem);
   ArenaRelease(&harness->LastResult);
   *harness = AgentHarness{};
   return SessionResult_Ok();
@@ -858,7 +858,8 @@ SessionResult AgentHarness_WatchClose(AgentHarnessWatch* watch) {
   return SessionResult_Ok();
 }
 
-SessionResult AgentHarness_Run(AgentHarness* harness, StrView prompt) {
+SessionResult AgentHarness_Run(AgentHarness* harness, StrView prompt,
+                               volatile i32* interrupt) {
   if (!harness || !harness->Initialized || prompt.Length == 0)
     return SessionResult_Invalid("run arguments are invalid");
   {
@@ -869,7 +870,8 @@ SessionResult AgentHarness_Run(AgentHarness* harness, StrView prompt) {
     harness->AcceptingSteering = true;
     Atomic_StoreI32(&harness->Running, 1);
     ResetLastResultLocked(harness);
-    Atomic_StoreI32(&harness->AbortFlag, 0);
+    harness->Run.Interrupt = interrupt;
+    if (!interrupt) Atomic_StoreI32(&harness->Run.Cancelled, 0);
   }
 
   u64 startMs = MonotonicMillis();
@@ -886,6 +888,7 @@ SessionResult AgentHarness_Run(AgentHarness* harness, StrView prompt) {
     if (result.Status == SessionStatus::IoError || result.Status == SessionStatus::Faulted)
       harness->Faulted = true;
     CompleteAgentTurnLocked(harness, AgentTurnKind::Run, &result, &metrics);
+    harness->Run.Interrupt = nullptr;
   }
 
   return result;
@@ -962,7 +965,7 @@ SessionResult AgentHarness_Navigate(AgentHarness* harness, DurableId targetEntry
     if (!SessionResult_IsOk(idle)) return idle;
     Atomic_StoreI32(&harness->Running, 1);
     ResetLastResultLocked(harness);
-    Atomic_StoreI32(&harness->AbortFlag, 0);
+    Atomic_StoreI32(harness->Run.Abort(), 0);
   }
 
   DurableId target = targetEntryId;
@@ -1000,8 +1003,8 @@ SessionResult AgentHarness_Navigate(AgentHarness* harness, DurableId targetEntry
       result.Message = StrView_Dup(&harness->LastResult, result.Message);
     ArenaReset(&harness->Work);
     ArenaTrim(&harness->Work, WORK_ARENA_KEEP_BYTES);
-    ArenaReset(&harness->RunMem);
-    ArenaTrim(&harness->RunMem, WORK_ARENA_KEEP_BYTES);
+    ArenaReset(&harness->Run.Mem);
+    ArenaTrim(&harness->Run.Mem, WORK_ARENA_KEEP_BYTES);
     Atomic_StoreI32(&harness->Running, 0);
   }
   return result;
@@ -1147,7 +1150,7 @@ SessionResult AgentHarness_RequestCancel(AgentHarness* harness) {
       return SessionResult_Error(SessionStatus::Faulted, SVL("agent harness is faulted"));
     if (!harness->Running)
       return SessionResult_Error(SessionStatus::InvalidState, SVL("no operation is running"));
-    Atomic_StoreI32(&harness->AbortFlag, 1);
+    Atomic_StoreI32(harness->Run.Abort(), 1);
     AgentHarnessEvent event = {};
     event.Kind = AgentHarnessEventKind::TransientCancelRequested;
     PublishToWatchers(harness, &event);

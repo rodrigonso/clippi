@@ -8,11 +8,10 @@
 #include "tools/exec.h"
 
 struct HookGate;
+struct AgentRunResources;
 
 HookGate* HookGate_Create(Arena* arena, const HookConfig* config,
-                          const HookSessionInfo* session, volatile i32* abort);
-
-void HookGate_SetSession(HookGate* gate, const HookSessionInfo* session);
+                          const HookSessionInfo* session, AgentRunResources* run);
 
 void HookGate_BeforeTool(void* user, Arena* arena, StrView toolName, StrView toolCallId,
                          const ToolArgs* args, AgentToolGateDecision* out);

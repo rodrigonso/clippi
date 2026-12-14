@@ -152,6 +152,14 @@ void DiscoverContextFiles(PromptContext* context,
   }
 }
 
+const StrView* WorkspacePaths(Arena* arena, StrView cwd, const StrView* paths, u32 count) {
+  if (!count) return nullptr;
+  StrView* resolved = ArenaPushArray(arena, StrView, count);
+  for (u32 i = 0; i < count; i++)
+    resolved[i] = paths[i].Length ? Fs_Join(arena, cwd, paths[i]) : StrView{};
+  return resolved;
+}
+
 void DiscoverSkills(PromptContext* context,
                     const PromptContextOptions* options) {
   SkillLoadOptions skillOptions = {};
@@ -159,9 +167,11 @@ void DiscoverSkills(PromptContext* context,
   skillOptions.WorkingDirectory = options->WorkingDirectory;
   skillOptions.ProjectTrusted = options->ProjectTrusted;
   skillOptions.NoSkills = options->NoSkills;
-  skillOptions.SettingsPaths = context->SettingsSkillPaths.Data;
+  skillOptions.SettingsPaths = WorkspacePaths(&context->Mem, options->WorkingDirectory,
+      context->SettingsSkillPaths.Data, context->SettingsSkillPaths.Count);
   skillOptions.SettingsPathCount = context->SettingsSkillPaths.Count;
-  skillOptions.ExplicitPaths = options->SkillPaths;
+  skillOptions.ExplicitPaths = WorkspacePaths(&context->Mem, options->WorkingDirectory,
+      options->SkillPaths, options->SkillPathCount);
   skillOptions.ExplicitPathCount = options->SkillPathCount;
   Skills_Load(&context->Mem, &skillOptions, &context->Skills);
   for (u32 i = 0; i < context->Skills.Diagnostics.Count; i++) {
@@ -179,9 +189,11 @@ void DiscoverPromptTemplates(PromptContext* context,
   templateOptions.WorkingDirectory = options->WorkingDirectory;
   templateOptions.ProjectTrusted = options->ProjectTrusted;
   templateOptions.NoPromptTemplates = options->NoPromptTemplates;
-  templateOptions.SettingsPaths = context->SettingsPromptTemplatePaths.Data;
+  templateOptions.SettingsPaths = WorkspacePaths(&context->Mem, options->WorkingDirectory,
+      context->SettingsPromptTemplatePaths.Data, context->SettingsPromptTemplatePaths.Count);
   templateOptions.SettingsPathCount = context->SettingsPromptTemplatePaths.Count;
-  templateOptions.ExplicitPaths = options->PromptTemplatePaths;
+  templateOptions.ExplicitPaths = WorkspacePaths(&context->Mem, options->WorkingDirectory,
+      options->PromptTemplatePaths, options->PromptTemplatePathCount);
   templateOptions.ExplicitPathCount = options->PromptTemplatePathCount;
   PromptTemplates_Load(&context->Mem, &templateOptions, &context->Templates);
   for (u32 i = 0; i < context->Templates.Diagnostics.Count; i++) {
@@ -206,14 +218,15 @@ bool ReadRequiredPromptFile(PromptContext* context, StrView path,
   return false;
 }
 
-bool ResolveExplicitInput(PromptContext* context, StrView input, StrView label,
+bool ResolveExplicitInput(PromptContext* context, StrView cwd, StrView input, StrView label,
                           StrView* content, StrBuf* error) {
-  FsStat stat = Fs_Stat(input);
+  StrView path = Fs_Join(&context->Mem, cwd, input);
+  FsStat stat = Fs_Stat(path);
   if (!stat.Exists || stat.IsDir) {
     *content = StrView_Dup(&context->Mem, input);
     return true;
   }
-  return ReadRequiredPromptFile(context, input, label, content, error);
+  return ReadRequiredPromptFile(context, path, label, content, error);
 }
 
 bool ResolveConfiguredPrompt(PromptContext* context,
@@ -247,7 +260,7 @@ bool ResolveSystemPrompt(PromptContext* context,
                          StrView* basePrompt, StrBuf* error) {
   if (options->HasExplicitSystemPrompt) {
     context->SystemPromptSource = SVL("<command line>");
-    return ResolveExplicitInput(context, options->ExplicitSystemPrompt,
+    return ResolveExplicitInput(context, options->WorkingDirectory, options->ExplicitSystemPrompt,
                                 SVL("system prompt"), basePrompt, error);
   }
 
@@ -265,7 +278,7 @@ bool ResolveAppendPrompt(PromptContext* context,
     StrBuf combined = StrBuf_Make(&context->Mem, 256);
     for (u32 i = 0; i < options->ExplicitAppendPromptCount; i++) {
       StrView value = {};
-      if (!ResolveExplicitInput(context, options->ExplicitAppendPrompts[i],
+      if (!ResolveExplicitInput(context, options->WorkingDirectory, options->ExplicitAppendPrompts[i],
                                 SVL("append system prompt"), &value, error))
         return false;
       if (i && !AppendCStrLimited(&combined, "\n\n")) {
@@ -342,10 +355,6 @@ bool AppendToolList(const PromptContextOptions* options, StrBuf* prompt) {
   return listedAny || AppendCStrLimited(prompt, "(none)\n");
 }
 
-StrView RuntimeShellLabel() {
-  return Exec_ShellLabel();
-}
-
 bool BuildDefaultPrompt(PromptContext* context,
                         const PromptContextOptions* options, StrBuf* prompt) {
   StrBuf tools = StrBuf_Make(&context->Mem, 512);
@@ -367,7 +376,7 @@ bool BuildDefaultPrompt(PromptContext* context,
         &contextNote,
         ". Preserve `sig` fields on untouched assistant turns. Messages include read-only `idx`, `tokens`, `prefix_tokens`, and `cached` metadata (ignored on edit); editing an early `cached` message invalidates the KV cache from that index onward, while tail edits preserve earlier cached prefixes.");
   }
-  PromptVar vars[] = {{SVL("shell"), RuntimeShellLabel()},
+  PromptVar vars[] = {{SVL("shell"), Exec_ShellLabel()},
                       {SVL("tools"), StrBuf_View(&tools)},
                       {SVL("context_note"), StrBuf_View(&contextNote)}};
   return AppendLimited(prompt, Prompt_Expand(&context->Mem, PROMPT_SYSTEM, vars, 3));

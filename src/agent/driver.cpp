@@ -147,7 +147,7 @@ AgentToolEventSink ToolEvents(AgentHarness* harness) {
 bool TryStartTool(void* user) {
   AgentHarness* harness = (AgentHarness*)user;
   ScopedLock lock(&harness->StateLock);
-  return !Atomic_LoadI32(&harness->AbortFlag);
+  return !Atomic_LoadI32(harness->Run.Abort());
 }
 
 struct TurnRunResult {
@@ -390,7 +390,7 @@ SessionResult RunAssistantTurn(AgentHarness* harness, AgentTurnKind turnKind, Du
           SVL("effective provider settings are invalid (model, token limit, or profile)"));
 
     StreamOptions options = effective.Options;
-    options.Abort = &harness->AbortFlag;
+    options.Abort = harness->Run.Abort();
     HttpRetryPolicy providerRetry = {};
     if (options.Retry) {
       providerRetry = *options.Retry;
@@ -427,7 +427,7 @@ SessionResult RunAssistantTurn(AgentHarness* harness, AgentTurnKind turnKind, Du
                                 RetryLayer::AssistantTurn, attemptNumber,
                                 harness->Config.Retry.MaxRetries, decision.DelayMs,
                                 attempt.Assistant.ErrorMessage);
-      bool aborted = AgentProvider_SleepBackoff(decision.DelayMs, &harness->AbortFlag);
+      bool aborted = AgentProvider_SleepBackoff(decision.DelayMs, harness->Run.Abort());
       AgentHarness_PublishRetry(harness, AgentHarnessEventKind::TransientRetryEnd,
                                 RetryLayer::AssistantTurn, attemptNumber,
                                 harness->Config.Retry.MaxRetries, decision.DelayMs,
@@ -454,7 +454,7 @@ SessionResult RunToolBatch(AgentHarness* harness, DurableId* ioHead, const Messa
   SessionResult beforeToolFailure = SessionResult_Ok();
   for (u32 i = 0; i < assistant->Content.Count; i++) {
     Content content = assistant->Content.Data[i];
-    if (content.Kind == ContentKind::ToolCall && !Atomic_LoadI32(&harness->AbortFlag) &&
+    if (content.Kind == ContentKind::ToolCall && !Atomic_LoadI32(harness->Run.Abort()) &&
         harness->Config.Hooks.RewriteToolArguments &&
         SessionResult_IsOk(beforeToolFailure)) {
       StrView arguments = MutableText(arena, content.ToolArgsJson);
@@ -483,9 +483,9 @@ SessionResult RunToolBatch(AgentHarness* harness, DurableId* ioHead, const Messa
     permissionGate.NewMessages = run->NewMessages.Data;
     permissionGate.NewMessageCount = run->NewMessages.Count;
   }
-  permissionGate.Abort = &harness->AbortFlag;
+  permissionGate.Abort = harness->Run.Abort();
   AgentToolBatch_Prepare(arena, harness->RuntimeTools, harness->Config.ToolCount,
-                        &effectiveAssistant, harness->Config.ToolExec, &harness->AbortFlag,
+                        &effectiveAssistant, harness->Config.ToolExec, harness->Run.Abort(),
                         &harness->Config.Hooks, &permissionGate, &plan);
   if (!SessionResult_IsOk(beforeToolFailure)) {
     for (u32 i = 0; i < plan.Calls.Count; i++) {
@@ -540,7 +540,7 @@ SessionResult RunToolBatch(AgentHarness* harness, DurableId* ioHead, const Messa
   }
   if (!SessionResult_IsOk(committed)) return committed;
   if (!SessionResult_IsOk(beforeToolFailure)) return beforeToolFailure;
-  return Atomic_LoadI32(&harness->AbortFlag)
+  return Atomic_LoadI32(harness->Run.Abort())
              ? SessionResult_Error(SessionStatus::Cancelled,
                                    SVL("run cancelled during tool execution"))
              : committed;
@@ -583,7 +583,7 @@ bool AskToContinuePastTurnLimit(AgentHarness* harness, u32 turnsUsed) {
 SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
                           AgentRunState* run, AgentRunMetrics* metrics) {
   for (;;) {
-    if (Atomic_LoadI32(&harness->AbortFlag))
+    if (Atomic_LoadI32(harness->Run.Abort()))
       return SessionResult_Error(SessionStatus::Cancelled, SVL("run cancelled"));
 
     ArenaReset(&harness->Work);
@@ -767,7 +767,7 @@ SessionResult AgentDriver_Run(AgentHarness* harness, StrView prompt,
 
   DurableId head = AgentHarness_ReduceSnapshot(harness).HeadId;
   AgentRunState run = {};
-  run.NewMessages = Array_Make<Message>(&harness->RunMem, 8);
+  run.NewMessages = Array_Make<Message>(&harness->Run.Mem, 8);
   u32 nextTurnCount = 0;
   SessionResult result =
       FlushQueueIntoRun(harness, &harness->Queues.NextTurn, &head, &run, &nextTurnCount);

@@ -16,41 +16,11 @@ struct HookQueueItem {
   u32 ToolNameLength;
 };
 
-void StoreField(char* destination, u32 capacity, u32* outLength, StrView value) {
-  if (value.Length > capacity) {
-    *outLength = 0;
-    return;
-  }
-  if (value.Length) memcpy(destination, value.Data, value.Length);
-  *outLength = value.Length;
-}
-
-}
-
-void HookSession_Store(HookSessionStorage* out, const HookSessionInfo* source) {
-  memset(out, 0, sizeof(*out));
-  if (!source) return;
-  StoreField(out->SessionId, HOOK_SESSION_ID_CAPACITY, &out->SessionIdLength,
-             source->SessionId);
-  StoreField(out->WorkingDirectory, HOOK_PATH_CAPACITY, &out->WorkingDirectoryLength,
-             source->WorkingDirectory);
-  StoreField(out->TranscriptPath, HOOK_PATH_CAPACITY, &out->TranscriptPathLength,
-             source->TranscriptPath);
-  out->Interactive = source->Interactive;
-}
-
-HookSessionInfo HookSession_View(const HookSessionStorage* storage) {
-  HookSessionInfo out = {};
-  out.SessionId = StrView{storage->SessionId, storage->SessionIdLength};
-  out.WorkingDirectory = StrView{storage->WorkingDirectory, storage->WorkingDirectoryLength};
-  out.TranscriptPath = StrView{storage->TranscriptPath, storage->TranscriptPathLength};
-  out.Interactive = storage->Interactive;
-  return out;
 }
 
 struct HookRunner {
   const HookConfig* Config;
-  HookSessionStorage Session;
+  HookSessionInfo Session;
 
   Mutex Lock;
   CondVar Changed;
@@ -88,7 +58,7 @@ void HookRunner_BuildPayload(StrBuf* out, HookEvent event, const HookSessionInfo
     if (session->SessionId.Length) JsonWrite_String(&w, "session_id", session->SessionId);
     if (session->WorkingDirectory.Length)
       JsonWrite_String(&w, "cwd", session->WorkingDirectory);
-    if (session->TranscriptPath.Length)
+    if (session->TranscriptPath.Length && session->TranscriptPath.Length <= 1024)
       JsonWrite_String(&w, "transcript_path", session->TranscriptPath);
   }
   if (tool && tool->Name.Length) {
@@ -108,7 +78,8 @@ void HookRunner_BuildPayload(StrBuf* out, HookEvent event, const HookSessionInfo
 namespace {
 
 void RunOne(HookRunner* runner, Arena* scratch, const HookQueueItem* item,
-            const HookSessionInfo* session, volatile i32* abort) {
+            volatile i32* abort) {
+  const HookSessionInfo& session = runner->Session;
   StrView toolName = {item->ToolName, item->ToolNameLength};
   u32 capacity = runner->Config->CommandCount;
   if (!capacity) return;
@@ -120,13 +91,13 @@ void RunOne(HookRunner* runner, Arena* scratch, const HookQueueItem* item,
   StrBuf payload = StrBuf_Make(scratch, 512);
   HookToolInfo toolInfo = {};
   toolInfo.Name = toolName;
-  HookRunner_BuildPayload(&payload, item->Event, session, &toolInfo);
+  HookRunner_BuildPayload(&payload, item->Event, &session, &toolInfo);
   StrView payloadView = StrBuf_View(&payload);
 
   for (u32 i = 0; i < count; i++) {
     if (abort && Atomic_LoadI32(abort)) break;
-    Exec_RunShellInput(scratch, commands[i]->Command, payloadView, commands[i]->TimeoutMs,
-                       abort);
+    Exec_RunShellInput(scratch, session.WorkingDirectory, commands[i]->Command,
+                       payloadView, commands[i]->TimeoutMs, abort);
   }
 }
 
@@ -143,13 +114,11 @@ void RunHookWorker(void* user) {
     HookQueueItem item = runner->Items[runner->Head];
     runner->Head = (runner->Head + 1) % HOOK_QUEUE_CAPACITY;
     runner->Count--;
-    HookSessionStorage session = runner->Session;
     runner->Busy = true;
     Mutex_Unlock(&runner->Lock);
 
     ArenaReset(&scratch);
-    HookSessionInfo info = HookSession_View(&session);
-    RunOne(runner, &scratch, &item, &info, &runner->Abort);
+    RunOne(runner, &scratch, &item, &runner->Abort);
 
     Mutex_Lock(&runner->Lock);
     runner->Busy = false;
@@ -163,12 +132,13 @@ void RunHookWorker(void* user) {
 
 HookRunner* HookRunner_Create(Arena* arena, const HookConfig* config,
                               const HookSessionInfo* session) {
-  if (!arena || !config || !config->CommandCount) return nullptr;
+  if (!arena || !config || !config->CommandCount || !session || !session->WorkingDirectory.Length)
+    return nullptr;
 
   HookRunner* runner = ArenaPushStruct(arena, HookRunner);
   memset(runner, 0, sizeof(*runner));
   runner->Config = config;
-  HookSession_Store(&runner->Session, session);
+  runner->Session = *session;
   Mutex_Init(&runner->Lock);
   Cond_Init(&runner->Changed);
 
@@ -181,27 +151,17 @@ HookRunner* HookRunner_Create(Arena* arena, const HookConfig* config,
   return runner;
 }
 
-void HookRunner_SetSession(HookRunner* runner, const HookSessionInfo* session) {
-  if (!runner || !session) return;
-
-  Mutex_Lock(&runner->Lock);
-  HookSession_Store(&runner->Session, session);
-  Mutex_Unlock(&runner->Lock);
-}
-
 void HookRunner_Dispatch(HookRunner* runner, HookEvent event, StrView toolName) {
   if (!runner || !runner->Started) return;
   if (toolName.Length >= HOOK_TOOL_NAME_CAPACITY) return;
 
-  HookQueueItem item = {};
-  item.Event = event;
-  item.ToolNameLength = toolName.Length;
-  if (item.ToolNameLength) memcpy(item.ToolName, toolName.Data, item.ToolNameLength);
-  item.ToolName[item.ToolNameLength] = '\0';
-
   Mutex_Lock(&runner->Lock);
   if (!runner->StopRequested && runner->Count < HOOK_QUEUE_CAPACITY) {
-    runner->Items[(runner->Head + runner->Count) % HOOK_QUEUE_CAPACITY] = item;
+    HookQueueItem* item = &runner->Items[(runner->Head + runner->Count) % HOOK_QUEUE_CAPACITY];
+    item->Event = event;
+    item->ToolNameLength = toolName.Length;
+    if (item->ToolNameLength) memcpy(item->ToolName, toolName.Data, item->ToolNameLength);
+    item->ToolName[item->ToolNameLength] = '\0';
     runner->Count++;
     Cond_Signal(&runner->Changed);
   }
@@ -236,9 +196,8 @@ void HookRunner_Shutdown(HookRunner* runner, HookEvent finalEvent) {
   Atomic_StoreI32(&runner->Abort, 0);
   HookQueueItem terminal = {};
   terminal.Event = finalEvent;
-  HookSessionInfo info = HookSession_View(&runner->Session);
   Arena scratch = ArenaCreate((usize)1 << 20);
-  RunOne(runner, &scratch, &terminal, &info, nullptr);
+  RunOne(runner, &scratch, &terminal, nullptr);
   ArenaRelease(&scratch);
 
   Cond_Destroy(&runner->Changed);

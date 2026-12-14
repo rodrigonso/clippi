@@ -17,7 +17,7 @@ src/
   term/     raw terminal (Win32/POSIX), keys, cells, screen diff, sanitizer
   ui/       immediate-mode arena layout/canvas/widgets/LineEdit
   tui/      LineModel, incremental Markdown, StreamReveal, modals, TUI
-  app/      CLI entry, runtime, extensions, freehand_context, hooks, memory, skills
+  app/      CLI bootstrap, workspaces, sessions, runs, frontends, extensions
 prompts/    embedded Markdown prompts (cmake/prompts.cmake)
 tests/      offline-by-default test runner (tests/suites.txt)
 ```
@@ -39,6 +39,34 @@ tests/      offline-by-default test runner (tests/suites.txt)
   `google-gemini` share one `LlmClient` transport. Providers and models come
   from built-ins, a cached `models.dev` catalog, and custom `settings.json`
   `"providers"`.
+
+## Application runtime
+
+`main.cpp` parses the CLI and wires together five lifetimes:
+
+| Owner | State |
+| --- | --- |
+| `Application` | Shared settings, provider catalog, auth cache, session repository and update check |
+| `Workspace` | Project key, working directory, trust decision and memory location |
+| `AppSession` | One log and harness, prompt, tools, persistent shells and extensions |
+| `AppRun` | An asynchronous prompt, worker, cancellation and completion notification |
+| `Frontend` | Active session and workspace, command scratch space, event delivery and UI |
+
+The harness owns the active model and permission mode. A CLI permission
+override stays with the harness across session switches without changing the
+saved preference. An explicit permission change updates both.
+
+`Frontend_OpenSession` handles startup, resume, fork and clear. It prepares the
+new session before replacing the current one. If setup or TUI handoff fails,
+the previous session and event pump remain usable. On success the old pump
+stops, the old session closes, and the new extensions activate. Switching
+within a workspace reuses its trust decision, not its shell processes.
+
+Prompts and tools use the workspace directory explicitly. Shells, hooks and
+Dream set the directory on the child process, never on the host process.
+Print mode and the plain REPL call `AgentHarness_Run` synchronously; the TUI
+joins its `AppRun` before switching sessions. A caller-supplied interrupt flag
+belongs to one run and must stay valid until the call returns.
 
 ## Core SDK
 

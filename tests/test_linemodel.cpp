@@ -1039,7 +1039,6 @@ void TestLineModel() {
     CHECK_ALL(live.Entries.Count == 1, LineModel_Count(&live) == rows,
               !AnyRowHas(&a, &live, "Thinking"), !LineModel_EndThinking(&live));
 
-    // Collapsible thinking with streamed reasoning text persists settled and toggles open/closed.
     LineModel_AppendThinking(&live, SVL("Check the cache ratio first.\nThen update status."));
     CHECK(LineModel_EndThinking(&live, 1800));
     CHECK(live.Entries.Count == 2);

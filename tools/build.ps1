@@ -1,10 +1,4 @@
 #requires -Version 5.0
-<#
-.SYNOPSIS
-    Configures and builds Clippi with CMake and the Visual Studio toolchain.
-.DESCRIPTION
-    Core-only builds never fetch networking dependencies. Tests remain offline unless explicitly selected otherwise.
-#>
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateSet('Release', 'Debug', 'RelWithDebInfo', 'MinSizeRel')]

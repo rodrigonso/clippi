@@ -1,5 +1,3 @@
-"""Unit tests for the Clippi Harbor adapter (runs with or without Harbor installed)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +17,6 @@ from unittest import mock
 
 
 def _install_harbor_stubs() -> None:
-    """Install lightweight Harbor stubs when harbor is not installed locally."""
     if importlib.util.find_spec("harbor") is not None:
         return
 
@@ -204,9 +201,6 @@ def _install_harbor_stubs() -> None:
 
 _install_harbor_stubs()
 
-from harbor.models.agent.context import AgentContext  # noqa: E402
-from harbor.models.model_api_format import ModelApiFormat  # noqa: E402
-
 _ADAPTER_PATH = Path(__file__).with_name("clippi.py")
 _SPEC = importlib.util.spec_from_file_location("clippi_harbor_adapter", _ADAPTER_PATH)
 assert _SPEC and _SPEC.loader
@@ -214,6 +208,8 @@ _MOD = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = _MOD
 _SPEC.loader.exec_module(_MOD)
 Clippi = _MOD.Clippi
+AgentContext = _MOD.AgentContext
+ModelApiFormat = _MOD.ModelApiFormat
 
 
 @dataclass
@@ -332,11 +328,12 @@ class ClippiHarborAdapterTest(unittest.TestCase):
             async def fake_exec(_env: Any, *, command: str, env: dict[str, str] | None = None) -> None:
                 commands.append((command, env))
 
-            agent._upload_config_text = fake_upload  # type: ignore[method-assign]
-            agent.exec_as_agent = fake_exec  # type: ignore[method-assign]
-
             ctx = AgentContext()
-            with _with_connection(agent, conn):
+            with (
+                _with_connection(agent, conn),
+                mock.patch.object(agent, "_upload_config_text", fake_upload, create=True),
+                mock.patch.object(agent, "exec_as_agent", fake_exec, create=True),
+            ):
                 asyncio.run(agent.run("Fix the bug", environment=object(), context=ctx))
 
             self.assertEqual(uploaded[0], ("prompt.txt", "Fix the bug"))

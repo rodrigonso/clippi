@@ -1,15 +1,3 @@
-# Installs or upgrades Clippi on Windows from GitHub Releases:
-#
-#   irm https://raw.githubusercontent.com/rodrigonso/clippi/main/tools/install/install.ps1 | iex
-#
-# Settings come from the environment so the piped form can use them too:
-#   CLIPPI_INSTALL_VERSION  X.Y.Z to install (default: newest release)
-#   CLIPPI_INSTALL_DIR      install prefix (default: %LOCALAPPDATA%\Programs\clippi)
-#   CLIPPI_INSTALL_ARCHIVE  local clippi-X.Y.Z-Windows-x86_64.zip with its .sha256
-#                            alongside, instead of downloading
-#   CLIPPI_NO_MODIFY_PATH   1 to leave the user PATH alone
-#
-# One script block so `iex` leaves no variables or preferences in the caller's session.
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
@@ -34,7 +22,6 @@
         }
         $version = $Matches[1]
     } elseif (-not $version) {
-        # Piping enumerates the JSON array; Windows PowerShell returns it as one object.
         $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=1" `
             -Headers @{ 'User-Agent' = 'clippi-installer'; Accept = 'application/vnd.github+json' } |
             Select-Object -First 1
@@ -68,8 +55,6 @@
             throw "Invalid checksum file for $name"
         }
         $expected = $Matches[1]
-        # .NET, not Get-FileHash/Expand-Archive: Windows PowerShell can't load those
-        # modules when it inherits PowerShell 7's PSModulePath.
         $sha = [Security.Cryptography.SHA256]::Create()
         $stream = [IO.File]::OpenRead($archive)
         try { $actual = -join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) }
@@ -87,7 +72,6 @@
         New-Item -ItemType Directory -Force -Path $bin, (Join-Path $installDir 'share') | Out-Null
         $share = Join-Path $installDir 'share\clippi'
         if (Test-Path -LiteralPath $share) { Remove-Item -LiteralPath $share -Recurse -Force }
-        # A running clippi.exe can't be overwritten but can be renamed aside.
         Get-ChildItem -LiteralPath $bin -Filter 'clippi.exe.old-*' |
             Remove-Item -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $exe) {
@@ -100,15 +84,12 @@
     }
 
     if ($env:CLIPPI_NO_MODIFY_PATH -ne '1') {
-        # Edit the registry value directly: [Environment]::SetEnvironmentVariable
-        # would rewrite PATH as REG_SZ and expand entries such as %USERPROFILE%.
         $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
         try {
             $userPath = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
             $entries = @($userPath -split ';' | Where-Object { $_ })
             if ($entries -notcontains $bin) {
                 $key.SetValue('Path', (($entries + $bin) -join ';'), 'ExpandString')
-                # Setting any user variable via .NET broadcasts the PATH change to new terminals.
                 [Environment]::SetEnvironmentVariable('CLIPPI_INSTALL_REFRESH', '1', 'User')
                 [Environment]::SetEnvironmentVariable('CLIPPI_INSTALL_REFRESH', $null, 'User')
                 Write-Host "Added $bin to your user PATH."

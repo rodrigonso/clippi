@@ -15,8 +15,6 @@ foreach(option
     CURL_USE_MBEDTLS CURL_USE_BEARSSL CURL_USE_WOLFSSL CURL_USE_GNUTLS CURL_USE_RUSTLS)
   set(${option} OFF CACHE BOOL "" FORCE)
 endforeach()
-# Inherit Clippi's config-specific CRT policy; curl's switch also forces /MTd
-# in Debug, which must keep /MDd to match the rest of the build.
 set(CURL_STATIC_CRT OFF CACHE BOOL "" FORCE)
 foreach(option BUILD_STATIC_LIBS HTTP_ONLY CURL_DISABLE_INSTALL CURL_DISABLE_WEBSOCKETS CURL_DISABLE_IPFS)
   set(${option} ON CACHE BOOL "" FORCE)

@@ -10,10 +10,7 @@ struct MemoryExtension {
   bool Enabled;
   Arena Mem;
   WikiLocation Location;
-  StrView Root;
   StrView Pages;
-  StrView WorkingDirectory;
-  StrView WritableRoots[1];
   WikiJournalEntry Session;
   u64 JournaledMs;
 };

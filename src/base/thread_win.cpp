@@ -22,7 +22,8 @@ bool Thread_Start(Thread* t, ThreadFn fn, void* arg) {
   t->Arg = arg;
   HANDLE* h = (HANDLE*)t->Storage;
   *h = CreateThread(nullptr, 0, Trampoline, t, 0, nullptr);
-  return *h != nullptr;
+  t->Started = *h != nullptr;
+  return t->Started;
 }
 
 bool ThreadPool_Submit(ThreadPoolTask* task, ThreadFn fn, void* arg) {
@@ -37,6 +38,7 @@ void Thread_Join(Thread* t) {
     WaitForSingleObject(*h, INFINITE);
     CloseHandle(*h);
     *h = nullptr;
+    t->Started = false;
   }
 }
 

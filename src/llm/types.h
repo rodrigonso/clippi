@@ -286,6 +286,15 @@ struct Model {
   u8 ContextWindowOptionCount;
 };
 
+inline Model Model_Dup(Arena* arena, const Model& model) {
+  Model copy = model;
+  copy.Id = StrView_Dup(arena, model.Id);
+  copy.Name = StrView_Dup(arena, model.Name);
+  copy.Provider = StrView_Dup(arena, model.Provider);
+  copy.BaseUrl = StrView_Dup(arena, model.BaseUrl);
+  return copy;
+}
+
 inline bool Model_SupportsVision(const Model* model) {
   return !model || model->Vision != ModelVision::Unsupported;
 }

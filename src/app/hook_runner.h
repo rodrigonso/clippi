@@ -33,27 +33,8 @@ struct HookToolInfo {
 
 struct HookRunner;
 
-constexpr u32 HOOK_SESSION_ID_CAPACITY = 128;
-constexpr u32 HOOK_PATH_CAPACITY = 1024;
-
-struct HookSessionStorage {
-  char SessionId[HOOK_SESSION_ID_CAPACITY];
-  u32 SessionIdLength;
-  char WorkingDirectory[HOOK_PATH_CAPACITY];
-  u32 WorkingDirectoryLength;
-  char TranscriptPath[HOOK_PATH_CAPACITY];
-  u32 TranscriptPathLength;
-  bool Interactive;
-};
-
-void HookSession_Store(HookSessionStorage* out, const HookSessionInfo* source);
-
-HookSessionInfo HookSession_View(const HookSessionStorage* storage);
-
 HookRunner* HookRunner_Create(Arena* arena, const HookConfig* config,
                               const HookSessionInfo* session);
-
-void HookRunner_SetSession(HookRunner* runner, const HookSessionInfo* session);
 
 void HookRunner_Dispatch(HookRunner* runner, HookEvent event, StrView toolName);
 

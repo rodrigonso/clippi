@@ -246,19 +246,6 @@ StrView Sys_ExecutablePath(Arena* a) {
   return result;
 }
 
-bool Sys_SetCurrentDir(StrView path) {
-  if (!path.Data || !path.Length || path.Length >= 4096) return false;
-#if defined(_WIN32)
-  wchar_t native[4096];
-  return Win32_Path(path, native, 4096) && SetCurrentDirectoryW(native) != 0;
-#else
-  char native[4096];
-  memcpy(native, path.Data, path.Length);
-  native[path.Length] = 0;
-  return chdir(native) == 0;
-#endif
-}
-
 StrView Sys_HomeDir(Arena* a) {
 #if defined(_WIN32)
   const wchar_t* h = _wgetenv(L"USERPROFILE");

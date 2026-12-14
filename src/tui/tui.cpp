@@ -1689,7 +1689,7 @@ static TuiCommandConcurrency CommandConcurrencyFor(const TuiCommandSpec* command
 
 static void RequestCancelLocked(Tui* t) {
   if (!t->Agent.RequestCancel || !t->Agent.RequestCancel(t->Agent.User))
-    Atomic_StoreI32(&t->AbortFlag, 1);
+    Atomic_StoreI32(Tui_Abort(t), 1);
 }
 
 static bool UserSubmissionPending(const Tui* t) {
@@ -2184,7 +2184,7 @@ void HandleKey(Tui* t, const Key& k) {
     bool canArm =
         t->ModalResult != TuiModalResult::Pending &&
         ((t->OperationActive && !Atomic_LoadI32(&t->OperationAbortFlag)) ||
-         (t->AgentRunning && !Atomic_LoadI32(&t->AbortFlag)) ||
+         (t->AgentRunning && !Atomic_LoadI32(Tui_Abort(t))) ||
          (!t->AgentRunning && !t->OperationActive && !paletteOpen));
     if (canArm) {
       u64 now = MonotonicMillis();
@@ -2601,9 +2601,8 @@ void Tui_SetSessionTitle(Tui* t, StrView title) {
   Mutex_Unlock(&t->Lock);
 }
 
-void Tui_LoadStartupContext(Tui* t) {
+void Tui_LoadStartupContext(Tui* t, StrView raw) {
   Arena scratch = ArenaCreate((usize)4 << 20);
-  StrView raw = Sys_CurrentDir(&scratch);
   StrView cwd = Sys_AbbreviatePath(&scratch, raw, Sys_HomeDir(&scratch));
   StrView branch = Sys_GitBranch(&scratch, raw);
   Tui_SetStartupContext(t, cwd, branch);
@@ -2659,6 +2658,7 @@ void Tui_SetCommands(Tui* t, const TuiCommandSpec* commands, u32 count) {
 
 void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts) {
   memset(t, 0, sizeof(*t));
+  t->Interrupt = opts.Interrupt;
   t->Mem = mem;
   t->TrueColor = opts.TrueColor;
   t->ThemeMode = opts.Theme;
@@ -2712,13 +2712,15 @@ void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts) {
   t->State = TuiState::Idle;
 }
 
-bool Tui_ClearSession(Tui* t) {
-  Mutex_Lock(&t->Lock);  if (t->AgentRunning || (t->Agent.IsBusy && t->Agent.IsBusy(t->Agent.User)) || t->Stop ||
+bool Tui_ClearSession(Tui* t, const TuiAgentHooks* nextAgent) {
+  Mutex_Lock(&t->Lock);
+  if (t->AgentRunning || (t->Agent.IsBusy && t->Agent.IsBusy(t->Agent.User)) || t->Stop ||
       t->Quit) {
     Mutex_Unlock(&t->Lock);
     return false;
   }
 
+  if (nextAgent) t->Agent = *nextAgent;
   bool cancelModal = t->ModalResult == TuiModalResult::Pending;
   Ui_CancelPointer(&t->Ui);
   t->Ui.Active = 0;
@@ -2749,7 +2751,7 @@ bool Tui_ClearSession(Tui* t) {
   t->QTail = preservedCount % 64;
   t->QCount = preservedCount;
   t->AgentRunning = false;
-  Atomic_StoreI32(&t->AbortFlag, 0);
+  Atomic_StoreI32(Tui_Abort(t), 0);
   t->LastEscapeMs = 0;
   t->EscapeArmed = false;
   ClearCopyNotice(t);
@@ -3040,7 +3042,7 @@ bool Tui_EndOperation(Tui* t) {
 
 volatile i32* Tui_OperationAbort(Tui* t) { return &t->OperationAbortFlag; }
 
-volatile i32* Tui_Abort(Tui* t) { return &t->AbortFlag; }
+volatile i32* Tui_Abort(Tui* t) { return t->Interrupt ? t->Interrupt : &t->AbortFlag; }
 
 void Tui_FeedInput(Tui* t, const char* data, u32 n) {
   Mutex_Lock(&t->Lock);

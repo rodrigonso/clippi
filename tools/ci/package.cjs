@@ -132,7 +132,6 @@ function smokeInstall(source, archive, home, version) {
   const env = { ...process.env, HOME: home, CLIPPI_INSTALL_ARCHIVE: archive };
   delete env.CLIPPI_INSTALL_DIR;
   delete env.CLIPPI_INSTALL_VERSION;
-  // Windows PowerShell cannot load the PowerShell 7 modules a pwsh step exports.
   delete env.PSModulePath;
   let installer;
   let args;

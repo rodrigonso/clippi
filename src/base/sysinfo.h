@@ -13,7 +13,6 @@ StrView Sys_CurrentDir(Arena* a);
 
 StrView Sys_ExecutablePath(Arena* a);
 
-bool Sys_SetCurrentDir(StrView path);
 
 StrView Sys_HomeDir(Arena* a);
 

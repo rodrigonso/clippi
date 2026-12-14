@@ -205,12 +205,7 @@ void TestHostInfo() {
 #else
     CHECK(executable.Data[0] == '/');
 #endif
-    CHECK(Sys_SetCurrentDir(SVL("..")));
-    CHECK(StrView_Eq(Sys_ExecutablePath(&a), executable));
-    CHECK(Sys_SetCurrentDir(cwd));
   }
-  CHECK_ALL(Sys_SetCurrentDir(cwd),
-            !Sys_SetCurrentDir(SVL("clippi-directory-that-does-not-exist")));
   bool hasSep = false;
   for (u32 i = 0; i < cwd.Length; i++)
     if (cwd.Data[i] == '/' || cwd.Data[i] == '\\') hasSep = true;

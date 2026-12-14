@@ -38,6 +38,14 @@ struct AgentHarnessQueues {
   Array<Message> NextTurn;
 };
 
+struct AgentRunResources {
+  Arena Mem;
+  volatile i32 Cancelled;
+  volatile i32* Interrupt;
+
+  volatile i32* Abort() { return Interrupt ? Interrupt : &Cancelled; }
+};
+
 struct AgentHarness {
   SessionLog Log;
   AgentHarnessConfig Config;
@@ -45,7 +53,7 @@ struct AgentHarness {
   Arena State;
   Arena Queued;
   Arena Work;
-  Arena RunMem;
+  AgentRunResources Run;
   Arena LastResult;
   ToolRuntime* RuntimeTools;
   Mutex StateLock;
@@ -56,7 +64,6 @@ struct AgentHarness {
   AgentHarnessQueues Queues;
   AgentPermissionEngine Permissions;
 
-  volatile i32 AbortFlag;
   volatile i32 Running;
   bool AcceptingSteering;
   u64 RunGeneration;
@@ -102,7 +109,8 @@ SessionResult AgentHarness_WatchNext(Arena* arena, AgentHarnessWatch* watch,
                                      AgentHarnessEvent* out);
 SessionResult AgentHarness_WatchRequestClose(AgentHarnessWatch* watch);
 SessionResult AgentHarness_WatchClose(AgentHarnessWatch* watch);
-SessionResult AgentHarness_Run(AgentHarness* harness, StrView prompt);
+SessionResult AgentHarness_Run(AgentHarness* harness, StrView prompt,
+                               volatile i32* interrupt = nullptr);
 SessionResult AgentHarness_Navigate(AgentHarness* harness, DurableId targetEntryId);
 SessionResult AgentHarness_LabelBranch(AgentHarness* harness, StrView label);
 SessionResult AgentHarness_SetName(AgentHarness* harness, StrView name);

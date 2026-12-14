@@ -1,6 +1,6 @@
 #include "app/hook_gate.h"
 
-#include "base/thread.h"
+#include "agent/harness.h"
 #include "json/json.h"
 
 namespace {
@@ -39,13 +39,12 @@ void BlockWith(Arena* arena, AgentToolGateDecision* out, StrView summary, StrVie
 
 struct HookGate {
   const HookConfig* Config;
-  volatile i32* Abort;
-  Mutex Lock;
-  HookSessionStorage Session;
+  AgentRunResources* Run;
+  HookSessionInfo Session;
 };
 
 HookGate* HookGate_Create(Arena* arena, const HookConfig* config,
-                          const HookSessionInfo* session, volatile i32* abort) {
+                          const HookSessionInfo* session, AgentRunResources* run) {
   if (!arena || !config || !config->CommandCount) return nullptr;
   const HookCommand* probe = nullptr;
   if (!HookConfig_Select(config, HookEvent_Name(HookEvent::PreToolUse), StrView{}, &probe, 1))
@@ -54,17 +53,9 @@ HookGate* HookGate_Create(Arena* arena, const HookConfig* config,
   HookGate* gate = ArenaPushStruct(arena, HookGate);
   memset(gate, 0, sizeof(*gate));
   gate->Config = config;
-  gate->Abort = abort;
-  HookSession_Store(&gate->Session, session);
-  Mutex_Init(&gate->Lock);
+  gate->Run = run;
+  if (session) gate->Session = *session;
   return gate;
-}
-
-void HookGate_SetSession(HookGate* gate, const HookSessionInfo* session) {
-  if (!gate) return;
-  Mutex_Lock(&gate->Lock);
-  HookSession_Store(&gate->Session, session);
-  Mutex_Unlock(&gate->Lock);
 }
 
 void HookGate_Decide(Arena* arena, const ExecResult* result, AgentToolGateDecision* out) {
@@ -121,11 +112,12 @@ void HookGate_BeforeTool(void* user, Arena* arena, StrView toolName, StrView too
     return;
   }
 
-  HookSessionStorage snapshot;
-  Mutex_Lock(&gate->Lock);
-  snapshot = gate->Session;
-  Mutex_Unlock(&gate->Lock);
-  HookSessionInfo session = HookSession_View(&snapshot);
+  const HookSessionInfo& session = gate->Session;
+  if (!session.WorkingDirectory.Length) {
+    BlockWith(arena, out, SVL("PreToolUse hook has no working directory"), {});
+    ArenaRelease(&scratch);
+    return;
+  }
 
   HookToolInfo tool = {};
   tool.Name = toolName;
@@ -144,13 +136,15 @@ void HookGate_BeforeTool(void* user, Arena* arena, StrView toolName, StrView too
 
   StrBuf captured = StrBuf_Make(&scratch, 1024);
   for (u32 i = 0; i < count; i++) {
-    if (gate->Abort && Atomic_LoadI32(gate->Abort)) {
+    volatile i32* abort = gate->Run ? gate->Run->Abort() : nullptr;
+    if (abort && Atomic_LoadI32(abort)) {
       BlockWith(arena, out, SVL("PreToolUse hook was cancelled"), StrView{});
       break;
     }
     StrBuf_Clear(&captured);
-    ExecResult result = Exec_RunShellInput(&scratch, commands[i]->Command, payloadView,
-                                           commands[i]->TimeoutMs, gate->Abort, &captured,
+    ExecResult result = Exec_RunShellInput(&scratch, session.WorkingDirectory,
+                                           commands[i]->Command, payloadView,
+                                           commands[i]->TimeoutMs, abort, &captured,
                                            HOOK_GATE_CAPTURE_MAX_BYTES);
     HookGate_Decide(arena, &result, out);
     if (out->Block) break;

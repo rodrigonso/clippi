@@ -143,8 +143,8 @@ void WriteContentArray(Arena* scratch, StrBuf* out, const Array<Content>& conten
   StrBuf_AppendChar(out, ']');
 }
 
-StrView RegisterOrFindSignature(FreehandContextExtension* state, Arena* scratch,
-                                const Message* message, StrView fingerprint) {
+StrView RegisterOrFindSignature(FreehandContextExtension* state, const Message* message,
+                                StrView fingerprint) {
   for (u32 i = 0; i < state->Signatures.Count; i++) {
     const FreehandSigEntry& entry = state->Signatures.Data[i];
     if (entry.Wire == message->Wire &&
@@ -179,7 +179,6 @@ StrView RegisterOrFindSignature(FreehandContextExtension* state, Arena* scratch,
   entry.Fingerprint = StrView_Dup(&state->SessionMem, fingerprint);
   entry.OriginalContent = Content_CloneArray(&state->SessionMem, message->Content);
   Array_Push(&state->Signatures, entry);
-  (void)scratch;
   return id;
 }
 
@@ -252,8 +251,6 @@ void StripMismatchedSignatures(const Array<Message>& before,
   u32 unchanged = UnchangedPrefixCount(before, *edited);
   if (unchanged >= edited->Count) return;
 
-  // Keep signatures in the active trailing tool-use loop so Anthropic does not
-  // reject a missing thinking block mid-turn; block_binding handles mismatch.
   u32 lastUser = 0;
   for (u32 i = edited->Count; i > 0; i--) {
     if (edited->Data[i - 1].Kind == Role::User) {
@@ -314,7 +311,7 @@ StrView SerializeMessages(FreehandContextExtension* state, Arena* outArena,
         StrView fingerprint = StrBuf_View(&contentJson);
         JsonWrite_String(&w, "role", SVL("assistant"));
         if (HasOpaqueSignature(&m)) {
-          StrView sig = RegisterOrFindSignature(state, &scratch, &m, fingerprint);
+          StrView sig = RegisterOrFindSignature(state, &m, fingerprint);
           JsonWrite_String(&w, "sig", sig);
         }
         JsonWrite_U64(&w, "tokens", msgTokens);

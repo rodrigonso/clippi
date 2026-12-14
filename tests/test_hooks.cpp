@@ -270,6 +270,10 @@ u32 CountLines(StrView text) {
 void TestRunnerDelivery() {
   Arena a = ArenaCreate();
   const char* sinkPath = "clippi_hooks_live.txt";
+  StrView dir = Fs_RealPath(&a, SVL("clippi hooks cwd"));
+  CHECK(Fs_MkdirP(&a, dir));
+  StrView sink = Fs_Join(&a, dir, SV(sinkPath));
+  Fs_Remove(&a, sink);
   remove(sinkPath);
 
   StrBuf document = StrBuf_Make(&a, 512);
@@ -285,19 +289,30 @@ void TestRunnerDelivery() {
 
   HookSessionInfo session = {};
   session.SessionId = SVL("live-session-id");
-  session.WorkingDirectory = SVL("live-cwd");
+  session.WorkingDirectory = dir;
   HookRunner* runner = HookRunner_Create(&a, &config, &session);
   CHECK(runner != nullptr);
 
   HookRunner_Dispatch(runner, HookEvent::PreToolUse, SVL("read"));
+  session.SessionId = SVL("next-session-id");
+  session.WorkingDirectory = Fs_RealPath(&a, SVL("."));
+  HookRunner* next = HookRunner_Create(&a, &config, &session);
+  CHECK(next != nullptr);
   HookRunner_Shutdown(runner, HookEvent::SessionEnd);
+  HookRunner_Shutdown(next, HookEvent::SessionEnd);
 
-  StrView written = Slurp(&a, sinkPath);
+  StrView written = Slurp(&a, StrView_DupCStr(&a, sink));
   CHECK_ALL(StrView_Contains(written, "\"hook_event_name\":\"PreToolUse\""),
             StrView_Contains(written, "\"tool_name\":\"read\""),
             StrView_Contains(written, "\"session_id\":\"live-session-id\""),
+            CountLines(written) == 2);
+  written = Slurp(&a, sinkPath);
+  CHECK_ALL(CountLines(written) == 1,
+            StrView_Contains(written, "\"session_id\":\"next-session-id\""),
             StrView_Contains(written, "\"hook_event_name\":\"SessionEnd\""));
 
+  CHECK(Fs_Remove(&a, sink));
+  CHECK(Fs_Remove(&a, dir));
   remove(sinkPath);
   ArenaRelease(&a);
 }
@@ -320,6 +335,7 @@ void TestRunnerShutdownIsBounded() {
 
   HookSessionInfo session = {};
   session.SessionId = SVL("bounded");
+  session.WorkingDirectory = Fs_RealPath(&a, SVL("."));
   HookRunner* runner = HookRunner_Create(&a, &config, &session);
   CHECK(runner != nullptr);
 
@@ -343,13 +359,13 @@ void TestExecInputTimeout() {
   u64 start = MonotonicMillis();
   StrView hangCommand = SelfCommand(&a, "--hang", SVL("30000"));
   ExecResult result =
-      Exec_RunShellInput(&a, hangCommand, SVL("{\"ignored\":true}"), 500, nullptr);
+      Exec_RunShellInput(&a, {}, hangCommand, SVL("{\"ignored\":true}"), 500, nullptr);
   u64 elapsed = MonotonicMillis() - start;
   CHECK_ALL(result.Spawned, result.TimedOut, elapsed < 10000);
 
   StrBuf huge = StrBuf_Make(&a, (1u << 16) + 16);
   for (u32 i = 0; i < (1u << 16); i++) StrBuf_AppendChar(&huge, 'x');
-  ExecResult refused = Exec_RunShellInput(&a, SVL("cmd /c exit 0"), StrBuf_View(&huge),
+  ExecResult refused = Exec_RunShellInput(&a, {}, SVL("cmd /c exit 0"), StrBuf_View(&huge),
                                           1000, nullptr);
   CHECK(!refused.Spawned);
 
@@ -363,7 +379,7 @@ void TestExecInputCapture() {
   StrView floodCommand = SelfCommand(&a, "--flood-stdout", SVL("4000"));
   StrBuf captured = StrBuf_Make(&a, 1024);
   u64 start = MonotonicMillis();
-  ExecResult result = Exec_RunShellInput(&a, floodCommand, SVL("{\"unread\":true}"), 30000,
+  ExecResult result = Exec_RunShellInput(&a, {}, floodCommand, SVL("{\"unread\":true}"), 30000,
                                          nullptr, &captured);
   u64 elapsed = MonotonicMillis() - start;
   CHECK_ALL(result.Spawned, !result.TimedOut, result.ExitCode == 0, elapsed < 30000);
@@ -374,14 +390,14 @@ void TestExecInputCapture() {
   CHECK(newlines == (u32)kLines);
 
   StrBuf clipped = StrBuf_Make(&a, 1024);
-  ExecResult limited = Exec_RunShellInput(&a, floodCommand, SVL("{\"unread\":true}"), 30000,
+  ExecResult limited = Exec_RunShellInput(&a, {}, floodCommand, SVL("{\"unread\":true}"), 30000,
                                           nullptr, &clipped, 8192);
   CHECK_ALL(limited.Spawned, !limited.TimedOut, limited.ExitCode == 0,
             limited.Output.Length == 8192);
 
   ArenaRelease(&a);
 }
-void TestRunnerSessionSwitch() {
+void TestRunnerSessionIsolation() {
   Arena a = ArenaCreate();
   const char* sinkPath = "clippi_hooks_switch.txt";
   remove(sinkPath);
@@ -398,30 +414,27 @@ void TestRunnerSessionSwitch() {
 
   HookSessionInfo first = {};
   first.SessionId = SVL("first-session");
-  first.WorkingDirectory = SVL("C:\\Users\\dev\\projects\\clippi");
+  first.WorkingDirectory = Fs_RealPath(&a, SVL("."));
   first.TranscriptPath = SVL("C:\\Users\\dev\\.clippi\\sessions\\v2\\clippi-c838f21a\\first.jsonl");
   HookRunner* runner = HookRunner_Create(&a, &config, &first);
   CHECK(runner != nullptr);
 
   HookSessionInfo second = {};
   second.SessionId = SVL("second-session");
-  second.WorkingDirectory = SVL("C:\\Users\\dev\\projects\\clippi");
-  second.TranscriptPath =
-      SVL("C:\\Users\\dev\\.clippi\\sessions\\v2\\clippi-c838f21a\\second.jsonl");
-  for (u32 i = 0; i < 20000; i++) HookRunner_SetSession(runner, &second);
-
+  second.WorkingDirectory = first.WorkingDirectory;
   StrBuf overlong = StrBuf_Make(&a, 4096);
   for (u32 i = 0; i < 3000; i++) StrBuf_AppendChar(&overlong, 'p');
-  HookSessionInfo third = second;
-  third.TranscriptPath = StrBuf_View(&overlong);
-  HookRunner_SetSession(runner, &third);
-
-  HookRunner_Shutdown(runner, HookEvent::SessionEnd);
+  second.TranscriptPath = StrBuf_View(&overlong);
+  HookRunner* other = HookRunner_Create(&a, &config, &second);
+  CHECK(other != nullptr);
+  HookRunner_Shutdown(other, HookEvent::SessionEnd);
 
   StrView written = Slurp(&a, sinkPath);
   CHECK_ALL(StrView_Contains(written, "\"session_id\":\"second-session\""),
             !StrView_Contains(written, "first-session"),
             !StrView_Contains(written, "transcript_path"));
+  HookRunner_Shutdown(runner, HookEvent::SessionEnd);
+  CHECK(StrView_Contains(Slurp(&a, sinkPath), "first-session"));
 
   remove(sinkPath);
   ArenaRelease(&a);
@@ -455,6 +468,7 @@ void TestSelectionIsNotCapped() {
 
   HookSessionInfo session = {};
   session.SessionId = SVL("fanout");
+  session.WorkingDirectory = Fs_RealPath(&a, SVL("."));
   HookRunner* runner = HookRunner_Create(&a, &config, &session);
   CHECK(runner != nullptr);
   HookRunner_Shutdown(runner, HookEvent::SessionEnd);
@@ -488,7 +502,7 @@ HookGate* MakeGate(Arena* a, HookConfig* config, StrView document) {
   CHECK(HookConfig_Parse(a, document, config) == HookConfigLoadResult::Success);
   HookSessionInfo session = {};
   session.SessionId = SVL("gate-session");
-  session.WorkingDirectory = SVL("gate-cwd");
+  session.WorkingDirectory = Fs_RealPath(a, SVL("."));
   session.Interactive = true;
   return HookGate_Create(a, config, &session, nullptr);
 }
@@ -580,7 +594,7 @@ void TestExecInputTimeoutIsNotSpurious() {
   for (u32 i = 0; i < 10; i++) {
     StrBuf captured = StrBuf_Make(&a, 64);
     ExecResult result =
-        Exec_RunShellInput(&a, briefCommand, SVL("{}"), 60000, nullptr, &captured);
+        Exec_RunShellInput(&a, {}, briefCommand, SVL("{}"), 60000, nullptr, &captured);
     if (result.TimedOut) everTimedOut = true;
     if (!result.Spawned || result.ExitCode != 0) everFailed = true;
   }
@@ -599,16 +613,29 @@ void TestGateDelivery() {
     remove(sinkPath);
     StrView commands[1] = {SelfCommand(&a, "--deny-stdin", SV(sinkPath))};
     HookConfig config = {};
-    HookGate* gate = MakeGate(&a, &config, GateDocument(&a, commands, 1, nullptr));
+    CHECK(HookConfig_Parse(&a, GateDocument(&a, commands, 1, nullptr), &config) ==
+          HookConfigLoadResult::Success);
+    HookSessionInfo session = {};
+    session.Interactive = true;
+    session.WorkingDirectory = Fs_RealPath(&a, SVL("clippi gate cwd"));
+    CHECK(Fs_MkdirP(&a, session.WorkingDirectory));
+    StrView sink = Fs_Join(&a, session.WorkingDirectory, SV(sinkPath));
+    Fs_Remove(&a, sink);
+    HookGate* gate = HookGate_Create(&a, &config, &session, nullptr);
     CHECK(gate != nullptr);
     HookGate_BeforeTool(gate, &a, SVL("read"), SVL("call-1"), &args, &decision);
-    StrView seen = Slurp(&a, sinkPath);
+    StrView seen = Slurp(&a, StrView_DupCStr(&a, sink));
     CHECK_ALL(decision.Block, StrView_EqCStr(decision.Reason, "denied by policy"),
               StrView_Contains(seen, "\"hook_event_name\":\"PreToolUse\""),
               StrView_Contains(seen, "\"tool_name\":\"read\""),
               StrView_Contains(seen, "\"tool_call_id\":\"call-1\""),
               StrView_Contains(seen, "\"tool_input\":{\"path\":\"a.txt\"}"),
               StrView_Contains(seen, "\"interactive\":true"));
+    CHECK(Fs_Remove(&a, sink));
+    CHECK(Fs_Remove(&a, session.WorkingDirectory));
+    HookGate_BeforeTool(gate, &a, SVL("read"), SVL("bad-cwd"), &args, &decision);
+    CHECK_ALL(decision.Block, StrView_Contains(decision.Reason, "failed to run"),
+              !Fs_Exists(SV(sinkPath)));
   }
 
   {
@@ -691,7 +718,7 @@ void TestHooks() {
   TestPayload();
   TestRunnerLifecycle();
   TestRunnerDelivery();
-  TestRunnerSessionSwitch();
+  TestRunnerSessionIsolation();
   TestSelectionIsNotCapped();
   TestRunnerShutdownIsBounded();
   TestExecInputTimeout();

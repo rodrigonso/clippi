@@ -242,7 +242,7 @@ void FinishModal(Tui* t, TuiModalResult result) {
 }
 
 void RequestStopLocked(Tui* t) {
-  Atomic_StoreI32(&t->AbortFlag, 1);
+  Atomic_StoreI32(Tui_Abort(t), 1);
   Atomic_StoreI32(&t->OperationAbortFlag, 1);
   t->Quit = true;
   t->Stop = true;

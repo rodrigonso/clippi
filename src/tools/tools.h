@@ -1,7 +1,6 @@
 #pragma once
 #include "agent/ask.h"
 #include "agent/tool.h"
-#include "app/extensions.h"
 
 struct ShellCaptureIo;
 struct AgentPermissionEngine;
@@ -9,6 +8,7 @@ struct PersistentShellManager;
 
 struct ShellToolContext {
   StrView Directory;
+  StrView WorkingDirectory;
   const ShellCaptureIo* OutputIo;
   bool SandboxEnabled;
   bool SandboxAllowNetwork;
@@ -29,7 +29,6 @@ struct PersistentShellToolContext {
 PersistentShellManager* PersistentShellManager_Create();
 void PersistentShellManager_KillAll(PersistentShellManager* manager);
 void PersistentShellManager_Destroy(PersistentShellManager* manager);
-AppExtension PersistentShellExtension_Make(PersistentShellManager* manager);
 
 Tool PersistentShellTool(PersistentShellToolContext* context = nullptr);
 

@@ -39,14 +39,12 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build configuration" FORCE)
 endif()
 foreach(kind RUNTIME ARCHIVE LIBRARY)
-  # Keep paths identical for single- and multi-configuration generators.
   set(CMAKE_${kind}_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<0:>")
 endforeach()
 
 if(MSVC)
   string(REGEX REPLACE " /W[0-4]| /GR| /EH[a-z-]+" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 else()
-  # C++ objects use only the C runtime; do not add a C++ runtime at link time.
   list(REMOVE_ITEM CMAKE_CXX_IMPLICIT_LINK_LIBRARIES stdc++ c++ c++abi)
 endif()
 
@@ -95,13 +93,11 @@ function(clippi_target target)
   endif()
 endfunction()
 
-# Resolves a pinned dependency's URL, preferring a verified offline archive.
 function(clippi_pinned_url out name url hash archive)
   if(archive)
     if(NOT EXISTS "${archive}")
       message(FATAL_ERROR "${name} archive does not exist: ${archive}")
     endif()
-    # FetchContent does not recheck an archive once its sources are populated.
     file(SHA256 "${archive}" actual)
     if(NOT actual STREQUAL hash)
       message(FATAL_ERROR "${name} archive SHA256 mismatch: ${archive}")
@@ -195,6 +191,7 @@ if(CLIPPI_BUILD_CLI)
     src/tools/ask_user.cpp
     src/tools/persistent_shell.cpp
     src/tools/shell.cpp
+    src/app/application.cpp
     src/app/atif.cpp
     src/app/auth_flow.cpp
     src/app/cli.cpp
@@ -218,7 +215,11 @@ if(CLIPPI_BUILD_CLI)
     src/app/project_trust.cpp
     src/app/prompt_context.cpp
     src/app/prompt_templates.cpp
-    src/app/runtime.cpp
+    src/app/frontend.cpp
+    src/app/repl.cpp
+    src/app/run.cpp
+    src/app/session.cpp
+    src/app/workspace.cpp
     src/app/session_switch.cpp
     src/app/settings.cpp
     src/app/skills.cpp

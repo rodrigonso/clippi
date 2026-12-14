@@ -1,7 +1,8 @@
 #include "app/extensions.h"
 
 bool AppExtensions_Add(AppExtensions* extensions, const AppExtension* extension) {
-  if (!extensions || !extension || extensions->Count >= APP_EXTENSION_CAPACITY)
+  if (!extensions || !extension || extensions->Active || extensions->ShutDown ||
+      extensions->Count >= APP_EXTENSION_CAPACITY)
     return false;
   extensions->Items[extensions->Count++] = *extension;
   return true;
@@ -13,7 +14,7 @@ AgentHarnessHooks AppExtensions_Hooks(AppExtensions* extensions) {
   for (u32 i = 0; i < extensions->Count; i++) {
     AgentHarnessHooks hooks = extensions->Items[i].Hooks;
     hooks.User = extensions->Items[i].User;
-    AgentHookChain_Add(&extensions->Chain, &hooks);
+    FFI(!AgentHookChain_Add(&extensions->Chain, &hooks));
   }
   return AgentHookChain_Compose(&extensions->Chain);
 }
@@ -24,6 +25,15 @@ void AppExtensions_SessionChanged(AppExtensions* extensions,
   for (u32 i = 0; i < extensions->Count; i++) {
     const AppExtension& extension = extensions->Items[i];
     if (extension.SessionChanged) extension.SessionChanged(extension.User, session);
+  }
+}
+
+void AppExtensions_Activate(AppExtensions* extensions) {
+  FFI(extensions->Active || extensions->ShutDown);
+  extensions->Active = true;
+  for (u32 i = 0; i < extensions->Count; i++) {
+    const AppExtension& extension = extensions->Items[i];
+    if (extension.Activated) extension.Activated(extension.User);
   }
 }
 

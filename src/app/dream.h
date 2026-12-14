@@ -28,6 +28,7 @@ bool DreamState_Load(Arena* arena, StrView path, DreamState* out);
 bool DreamState_Save(Arena* arena, StrView path, const DreamState* state);
 
 struct DreamRun {
+  volatile i32* Interrupt;
   WikiLocation Location;
   SessionRepository* Sources;
   SessionRepository* Sessions;
@@ -94,6 +95,7 @@ SessionResult Dream_ReadMessages(Arena* arena, SessionRepository* sessions,
                                  const DreamProgress* progress, Array<Message>* out);
 
 struct DreamCommandLine {
+  volatile i32* Interrupt;
   StrView WorkingDirectory;
   StrView Store;
   StrView DataRoot;

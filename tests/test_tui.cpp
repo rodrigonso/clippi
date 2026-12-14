@@ -2193,9 +2193,9 @@ void TestTui() {
     harness.Running = true;
     Feed(&ti, "/cle\t");
     CHECK_ALL(StrView_Eq(LineEdit_Text(&ti.Edit), SVL("/clear ")),
-              Atomic_LoadI32(&harness.AbortFlag) == 0, ti.QCount == 0);
+              Atomic_LoadI32(harness.Run.Abort()) == 0, ti.QCount == 0);
     Feed(&ti, "\x7f\r");
-    CHECK_ALL(Atomic_LoadI32(&harness.AbortFlag) == 1, ti.QCount == 1);
+    CHECK_ALL(Atomic_LoadI32(harness.Run.Abort()) == 1, ti.QCount == 1);
     DrainDisplay(&ti);
     CHECK(AnyRow(&ai, &ti, "Cancelling the current turn"));
     Tui_TurnEnded(&ti, TuiTurnOutcome::Aborted, SVL("operation cancelled"));
@@ -2207,11 +2207,11 @@ void TestTui() {
               StrView_Eq(cleared.Text, SVL("/clear")));
 
     harness.Running = false;
-    Atomic_StoreI32(&harness.AbortFlag, 0);
+    Atomic_StoreI32(harness.Run.Abort(), 0);
     ti.AgentRunning = false;
     u32 entriesBeforeIdleClear = ti.Model.Entries.Count;
     Feed(&ti, "/clear\r");
-    CHECK_ALL(Atomic_LoadI32(&harness.AbortFlag) == 0, ti.QCount == 1);
+    CHECK_ALL(Atomic_LoadI32(harness.Run.Abort()) == 0, ti.QCount == 1);
     DrainDisplay(&ti);
     CHECK(ti.Model.Entries.Count == entriesBeforeIdleClear);
     CHECK(Tui_WaitForSubmit(&ti, &cleared));
@@ -2244,10 +2244,10 @@ void TestTui() {
     CHECK(StrView_Eq(submitted.Text, SVL("/exit now")));
     Feed(&ti, "/quit\t");
     CHECK_ALL(StrView_Eq(LineEdit_Text(&ti.Edit), SVL("/exit ")),
-              Atomic_LoadI32(&harness.AbortFlag) == 0, ti.QCount == 0,
+              Atomic_LoadI32(harness.Run.Abort()) == 0, ti.QCount == 0,
               !ti.Quit, !ti.Stop);
     Feed(&ti, "\r");
-    CHECK_ALL(Atomic_LoadI32(&harness.AbortFlag) == 1, ti.QCount == 0,
+    CHECK_ALL(Atomic_LoadI32(harness.Run.Abort()) == 1, ti.QCount == 0,
               ti.Quit, ti.Stop);
     TuiSubmission none = {};
     CHECK(!Tui_WaitForSubmit(&ti, &none));
@@ -2262,6 +2262,8 @@ void TestTui() {
   {
     Arena ae = ArenaCreate();
     TuiOpts oe;
+    volatile i32 interrupt = 0;
+    oe.Interrupt = &interrupt;
     oe.ModelName = SVL("m");
     oe.Color = false;
     Tui te;
@@ -2289,7 +2291,7 @@ void TestTui() {
     Feed(&te, "\x1b");
     CHECK(*Tui_Abort(&te) == 0);
     Feed(&te, "\x1b");
-    CHECK(*Tui_Abort(&te) == 1);
+    CHECK(Atomic_LoadI32(&interrupt) == 1);
     CHECK_ALL(!te.EscapeArmed,
               StrView_Eq(LineEdit_Text(&te.Edit), SVL("x")));
 
@@ -4040,7 +4042,6 @@ void TestTui() {
     CHECK_ALL(tc.Theme.Kind == TuiThemeKind::Light, tc.Model.Theme.Kind == TuiThemeKind::Light);
     CHECK(Tui_SetTheme(&tc, TuiThemeMode::Dark) == TuiThemeKind::Dark);
 
-    // ThinkingDelta streams through TuiBridge_HarnessEvent into a settled collapsible entry.
     AgentHarnessEvent thinkDelta = {};
     thinkDelta.Kind = AgentHarnessEventKind::TransientStream;
     thinkDelta.Stream.Kind = StreamEventKind::ThinkingDelta;

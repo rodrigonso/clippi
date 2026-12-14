@@ -148,6 +148,7 @@ struct TuiHydratedRun {
 };
 
 struct TuiOpts {
+  volatile i32* Interrupt = nullptr;
   StrView ModelName = {};
   StrView Version = {};
   ModelRequestProfile Profile = {};
@@ -211,6 +212,7 @@ struct Tui {
   bool Stop;
   bool Quit;
   bool AgentRunning;
+  volatile i32* Interrupt;
   volatile i32 AbortFlag;
   u64 LastEscapeMs;
   bool EscapeArmed;
@@ -325,13 +327,13 @@ struct Tui {
 bool Tui_Start(Tui* t, Arena* mem, TuiOpts opts);
 void Tui_Stop(Tui* t);
 
-void Tui_LoadStartupContext(Tui* t);
+void Tui_LoadStartupContext(Tui* t, StrView directory);
 void Tui_SetStartupContext(Tui* t, StrView cwd, StrView branch);
 void Tui_SetSessionTitle(Tui* t, StrView title);
 
 void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts);
 
-bool Tui_ClearSession(Tui* t);
+bool Tui_ClearSession(Tui* t, const TuiAgentHooks* nextAgent = nullptr);
 void Tui_ReplaceTranscript(Tui* t, const Message* messages, u32 count,
                            bool follow = false);
 void Tui_AppendTranscript(Tui* t, const Message* messages, u32 count);

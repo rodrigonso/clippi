@@ -1,4 +1,3 @@
-# Sourced by build.sh on macOS and Linux; no dependency downloads or SDK files in archives.
 audit_runtime() {
   local binary="$1" metadata dependency
   if [[ "$os" == Darwin ]]; then

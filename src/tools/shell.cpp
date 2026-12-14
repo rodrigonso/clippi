@@ -515,8 +515,9 @@ static bool ShellExec(void* ctx, Arena* arena, StrView id,
     sandbox.DeniedReadPaths = shell->DeniedReadPaths;
     sandbox.DeniedReadPathCount = shell->DeniedReadPathCount;
   }
-  ExecResult r = Exec_RunStreaming(&work, command, ms, abort, Shell_OnData,
-                                   &capture, sandboxActive ? &sandbox : nullptr);
+  ExecResult r = Exec_RunStreaming(&work, shell ? shell->WorkingDirectory : StrView{},
+                                   command, ms, abort, Shell_OnData, &capture,
+                                   sandboxActive ? &sandbox : nullptr);
   ShellCapture_Finish(&capture.Output);
   Shell_EmitPartial(&capture, true);
   if (!r.Spawned) {

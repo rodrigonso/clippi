@@ -1,15 +1,4 @@
 #!/bin/sh
-# Installs or upgrades Clippi on macOS or Linux from GitHub Releases:
-#
-#   curl -fsSL https://raw.githubusercontent.com/rodrigonso/clippi/main/tools/install/install.sh | sh
-#
-# Settings come from the environment:
-#   CLIPPI_INSTALL_VERSION  X.Y.Z to install (default: newest release)
-#   CLIPPI_INSTALL_DIR      install prefix (default: ~/.local/share/clippi)
-#   CLIPPI_INSTALL_ARCHIVE  local clippi-X.Y.Z-<OS>-<arch>.tar.gz with its
-#                            .sha256 alongside, instead of downloading
-# The executable is linked as ~/.local/bin/clippi. Shell profiles are never
-# edited; a missing PATH entry is reported instead.
 set -eu
 
 repo=rodrigonso/clippi
@@ -18,7 +7,6 @@ fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
 os="$(uname -s)"
 case "$os" in Darwin|Linux) ;; *) fail "this installer supports macOS and Linux; use install.ps1 on Windows" ;; esac
 arch="$(uname -m)"
-# A shell running under Rosetta reports x86_64 on Apple Silicon.
 if [ "$os" = Darwin ] && [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
   arch=arm64
 fi
@@ -80,7 +68,6 @@ tar -xzf "$archive" -C "$work"
 staged="$work/clippi-$version-$platform"
 [ -x "$staged/bin/clippi" ] || fail "$name does not contain bin/clippi"
 
-# Stage beside the destination so the swap is a same-volume rename.
 mkdir -p "$(dirname "$install_dir")"
 rm -rf "$install_dir.new" "$install_dir.old"
 mv "$staged" "$install_dir.new"

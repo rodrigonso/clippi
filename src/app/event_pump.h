@@ -1,12 +1,23 @@
 #pragma once
 
 #include "app/extensions.h"
-#include "app/runtime.h"
+#include "agent/harness.h"
+
+struct HarnessEventSink {
+  void* User;
+  void (*OnEvent)(void* user, const AgentHarnessEvent* ev);
+  void (*OnSnapshot)(void* user, const AgentTranscriptSnapshot* snapshot) = nullptr;
+  void (*OnMissedEnd)(void* user) = nullptr;
+};
+
+inline void HarnessEventSink_Emit(const HarnessEventSink& sink,
+                                  const AgentHarnessEvent* ev) {
+  if (sink.OnEvent) sink.OnEvent(sink.User, ev);
+}
 
 struct HarnessEventPump {
   AgentHarnessWatch Watch;
   AgentHarness* Harness;
-  Tui* TuiView;
   HarnessEventSink Sink;
   AppExtensions* Extensions;
   Arena CompletionMem;
@@ -15,16 +26,15 @@ struct HarnessEventPump {
   Mutex WatchGuard;
   CondVar TurnEndCv;
   u64 CompletedTurns;
-  bool WatchGuardInitialized;
   bool StopRequested;
   bool Exited;
-  bool Started;
 };
 
 SessionResult StartHarnessEventPump(AgentHarness* harness,
-                                    HarnessEventSink sink, Tui* tuiView,
+                                    HarnessEventSink sink,
                                     HarnessEventPump* pump,
-                                    AppExtensions* extensions = nullptr);
+                                    AppExtensions* extensions = nullptr,
+                                    bool deferSnapshot = false);
 void StopHarnessEventPump(HarnessEventPump* pump);
 u64 HarnessEventPump_CompletedTurns(HarnessEventPump* pump);
 void HarnessEventPump_WaitTurnEnd(HarnessEventPump* pump, u64 targetTurn);

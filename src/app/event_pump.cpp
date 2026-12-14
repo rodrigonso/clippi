@@ -29,8 +29,7 @@ void PrintPreview(StrView t) {
 
 }
 
-void ReplSink(void* user, const AgentHarnessEvent* ev) {
-  (void)user;
+void ReplSink(void*, const AgentHarnessEvent* ev) {
   switch (ev->Kind) {
     case AgentHarnessEventKind::TransientStream:
       if (ev->Stream.Kind == StreamEventKind::TextDelta) {
@@ -92,7 +91,7 @@ static bool WriteJsonFile(void* user, StrView line) {
 
 static void FailJsonOutput(HarnessJsonOutput* output, SessionResult failure) {
   output->Failure = failure;
-  Atomic_StoreI32(&output->Harness->AbortFlag, 1);
+  Atomic_StoreI32(output->Harness->Run.Abort(), 1);
 }
 
 static void WriteJsonLine(HarnessJsonOutput* output, StrBuf* line) {
@@ -181,7 +180,7 @@ constexpr usize PUMP_SCRATCH_KEEP_BYTES = (usize)1 << 20;
 
 static SessionResult RegisterHarnessWatch(HarnessEventPump* pump,
                                           bool* outSnapshotRunning = nullptr) {
-  if (!pump->TuiView)
+  if (!pump->Sink.OnSnapshot)
     return AgentHarness_Watch(pump->Harness, AGENT_HARNESS_MAX_WATCH_EVENTS,
                               &pump->Watch);
 
@@ -191,9 +190,7 @@ static SessionResult RegisterHarnessWatch(HarnessEventPump* pump,
       &snapshotMem, pump->Harness, AGENT_HARNESS_MAX_WATCH_EVENTS, 0,
       &snapshot, &pump->Watch);
   if (SessionResult_IsOk(watched)) {
-    Tui_ReplaceTranscript(pump->TuiView, snapshot.Transcript.Data,
-                          snapshot.Transcript.Count);
-    Tui_SetContextTokens(pump->TuiView, snapshot.ContextTokens);
+    pump->Sink.OnSnapshot(pump->Sink.User, &snapshot);
     if (outSnapshotRunning) *outSnapshotRunning = snapshot.Running;
   }
   ArenaRelease(&snapshotMem);
@@ -228,7 +225,7 @@ static void RunHarnessEventPump(void* user) {
       ClearLiveToolEnds(pump);
       bool missedTurnEnd = SessionResult_IsOk(watched) && !running;
       if (missedTurnEnd) {
-        if (pump->TuiView) Tui_TurnEnded(pump->TuiView, TuiTurnOutcome::Succeeded);
+        if (pump->Sink.OnMissedEnd) pump->Sink.OnMissedEnd(pump->Sink.User);
         pump->CompletedTurns++;
         Cond_Broadcast(&pump->TurnEndCv);
       }
@@ -252,44 +249,35 @@ static void RunHarnessEventPump(void* user) {
 }
 
 SessionResult StartHarnessEventPump(AgentHarness* harness,
-                                    HarnessEventSink sink, Tui* tuiView,
+                                    HarnessEventSink sink,
                                     HarnessEventPump* pump,
-                                    AppExtensions* extensions) {
-  memset(pump, 0, sizeof(*pump));
+                                    AppExtensions* extensions, bool deferSnapshot) {
+  *pump = {};
   pump->Harness = harness;
-  pump->TuiView = tuiView;
   pump->Sink = sink;
   pump->Extensions = extensions;
   pump->CompletionMem = ArenaCreate((usize)4 << 20);
   ClearLiveToolEnds(pump);
   Mutex_Init(&pump->WatchGuard);
   Cond_Init(&pump->TurnEndCv);
-  pump->WatchGuardInitialized = true;
-  SessionResult watched = RegisterHarnessWatch(pump);
-  if (SessionResult_IsOk(watched)) {
-    if (!Thread_Start(&pump->Worker, RunHarnessEventPump, pump)) {
-      AgentHarness_WatchClose(&pump->Watch);
-      Cond_Destroy(&pump->TurnEndCv);
-      Mutex_Destroy(&pump->WatchGuard);
-      ArenaRelease(&pump->CompletionMem);
-      pump->WatchGuardInitialized = false;
-      watched = SessionResult_Error(SessionStatus::IoError,
-                                    SVL("failed to start session event pump"));
-    } else {
-      pump->Started = true;
-    }
+  SessionResult watched = deferSnapshot
+      ? AgentHarness_Watch(harness, AGENT_HARNESS_MAX_WATCH_EVENTS, &pump->Watch)
+      : RegisterHarnessWatch(pump);
+  if (SessionResult_IsOk(watched) && !Thread_Start(&pump->Worker, RunHarnessEventPump, pump)) {
+    AgentHarness_WatchClose(&pump->Watch);
+    watched = SessionResult_Error(SessionStatus::IoError,
+                                  SVL("failed to start session event pump"));
   }
-  if (!SessionResult_IsOk(watched) && pump->WatchGuardInitialized) {
+  if (!SessionResult_IsOk(watched)) {
     Cond_Destroy(&pump->TurnEndCv);
     Mutex_Destroy(&pump->WatchGuard);
     ArenaRelease(&pump->CompletionMem);
-    pump->WatchGuardInitialized = false;
   }
   return watched;
 }
 
 void StopHarnessEventPump(HarnessEventPump* pump) {
-  if (!pump || !pump->Started) return;
+  if (!pump || !pump->Worker.Started) return;
   Mutex_Lock(&pump->WatchGuard);
   pump->StopRequested = true;
   Cond_Broadcast(&pump->TurnEndCv);
@@ -302,12 +290,10 @@ void StopHarnessEventPump(HarnessEventPump* pump) {
   Cond_Destroy(&pump->TurnEndCv);
   Mutex_Destroy(&pump->WatchGuard);
   ArenaRelease(&pump->CompletionMem);
-  pump->WatchGuardInitialized = false;
-  pump->Started = false;
 }
 
 u64 HarnessEventPump_CompletedTurns(HarnessEventPump* pump) {
-  if (!pump || !pump->Started) return 0;
+  if (!pump || !pump->Worker.Started) return 0;
   Mutex_Lock(&pump->WatchGuard);
   u64 completed = pump->CompletedTurns;
   Mutex_Unlock(&pump->WatchGuard);
@@ -315,7 +301,7 @@ u64 HarnessEventPump_CompletedTurns(HarnessEventPump* pump) {
 }
 
 void HarnessEventPump_WaitTurnEnd(HarnessEventPump* pump, u64 targetTurn) {
-  if (!pump || !pump->Started) return;
+  if (!pump || !pump->Worker.Started) return;
   Mutex_Lock(&pump->WatchGuard);
   while (pump->CompletedTurns < targetTurn && !pump->StopRequested && !pump->Exited)
     Cond_Wait(&pump->TurnEndCv, &pump->WatchGuard);

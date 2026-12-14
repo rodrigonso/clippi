@@ -650,11 +650,15 @@ static HANDLE Exec_CreateRestrictedToken(Arena* scratch) {
 }
 
 static bool Exec_StartProcess(StrView application, StrView commandLine,
+                              StrView workingDirectory,
                               STARTUPINFOW* startup, PROCESS_INFORMATION* out,
                               bool useShellEnv = false, bool sandboxed = false,
                               bool gitBash = false,
                               const wchar_t* pathPrefix = nullptr) {
+  if (workingDirectory.Length && memchr(workingDirectory.Data, 0, workingDirectory.Length))
+    return false;
   Arena scratch = ArenaCreate();
+  wchar_t* cwd = workingDirectory.Length ? Exec_Wide(&scratch, workingDirectory) : nullptr;
   wchar_t* command = Exec_Wide(&scratch, commandLine);
   wchar_t* program = nullptr;
   wchar_t* environment = nullptr;
@@ -669,20 +673,21 @@ static bool Exec_StartProcess(StrView application, StrView commandLine,
     environment = Exec_ShellEnvironment(&scratch, sandboxed);
   }
   bool ok = false;
-  if (command && program && ((application.Length && !useShellEnv) || environment)) {
+  if (command && program && (!workingDirectory.Length || cwd) &&
+      ((application.Length && !useShellEnv) || environment)) {
     DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED |
                   (environment ? CREATE_UNICODE_ENVIRONMENT : 0);
     if (sandboxed) {
       HANDLE token = Exec_CreateRestrictedToken(&scratch);
       if (token) {
         ok = CreateProcessAsUserW(token, program, command, nullptr, nullptr, TRUE,
-                                  flags, environment, nullptr, startup, out) != 0;
+                                  flags, environment, cwd, startup, out) != 0;
         CloseHandle(token);
       }
     }
     if (!ok) {
       ok = CreateProcessW(program, command, nullptr, nullptr, TRUE, flags,
-                          environment, nullptr, startup, out) != 0;
+                          environment, cwd, startup, out) != 0;
     }
   }
   ArenaRelease(&scratch);
@@ -844,7 +849,7 @@ static bool Exec_PrepareWindowsShellCommand(Arena* arena, StrView command,
   return true;
 }
 
-ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
+ExecResult Exec_RunStreaming(Arena* arena, StrView workingDirectory, StrView command, u32 timeoutMs,
                              volatile i32* abort, ExecChunkFn onData,
                              void* user, const ExecSandbox* sandbox) {
   ExecResult res = {};
@@ -897,8 +902,8 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   si.hStdInput = nul;
 
   PROCESS_INFORMATION pinfo = {};
-  bool ok = Exec_StartProcess(launch.ShellPath, launch.CommandLine, &si, &pinfo,
-                              true, sandboxed,
+  bool ok = Exec_StartProcess(launch.ShellPath, launch.CommandLine, workingDirectory,
+                              &si, &pinfo, true, sandboxed,
                               launch.Shell.Kind == WinShellKind::GitBash,
                               launch.Shell.PathPrefix);
   CloseHandle(nul);
@@ -996,7 +1001,7 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   return res;
 }
 
-ExecResult Exec_RunShellInput(Arena* arena, StrView command, StrView input,
+ExecResult Exec_RunShellInput(Arena* arena, StrView workingDirectory, StrView command, StrView input,
                               u32 timeoutMs, volatile i32* abort, StrBuf* output,
                               u32 outputLimit) {
   ExecResult res = {};
@@ -1062,7 +1067,7 @@ ExecResult Exec_RunShellInput(Arena* arena, StrView command, StrView input,
   si.hStdError = nul;
 
   PROCESS_INFORMATION pinfo = {};
-  bool ok = Exec_StartProcess(StrView{}, StrBuf_View(&cmd), &si, &pinfo);
+  bool ok = Exec_StartProcess(StrView{}, StrBuf_View(&cmd), workingDirectory, &si, &pinfo);
   CloseHandle(inRead);
   CloseHandle(nul);
   if (outWrite) CloseHandle(outWrite);
@@ -1232,8 +1237,8 @@ static void Exec_TerminateDescendants(DWORD rootPid) {
   }
 }
 
-ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
-                               StrBuf* err) {
+ExecProcess* Exec_ProcessStart(StrView workingDirectory, StrView command,
+                               const ExecSandbox* sandbox, StrBuf* err) {
   bool sandboxed = sandbox && sandbox->Enabled;
   Arena mem = ArenaCreate((usize)16 << 10);
 
@@ -1285,8 +1290,8 @@ ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
   si.hStdError = outWrite;
 
   PROCESS_INFORMATION pinfo = {};
-  bool ok = Exec_StartProcess(launch.ShellPath, launch.CommandLine, &si, &pinfo,
-                              true, sandboxed,
+  bool ok = Exec_StartProcess(launch.ShellPath, launch.CommandLine, workingDirectory,
+                              &si, &pinfo, true, sandboxed,
                               launch.Shell.Kind == WinShellKind::GitBash,
                               launch.Shell.PathPrefix);
   CloseHandle(inRead);
@@ -1372,7 +1377,6 @@ void Exec_ProcessKill(ExecProcess* proc) {
   if (!proc) return;
   Atomic_StoreI32(&proc->Killed, 1);
   Exec_ProcessCloseStdin(proc);
-  // Walk descendants before killing root; Store pwsh children can escape the job object.
   if (proc->Process) Exec_TerminateDescendants(GetProcessId(proc->Process));
   if (proc->Job) TerminateJobObject(proc->Job, 1);
   if (proc->Process) TerminateProcess(proc->Process, 1);
@@ -1447,6 +1451,53 @@ static int Exec_Pipe(int fds[2]) {
   fcntl(fds[0], F_SETFD, FD_CLOEXEC);
   fcntl(fds[1], F_SETFD, FD_CLOEXEC);
   return 0;
+}
+
+static pid_t Exec_Fork(Arena* arena, StrView workingDirectory, StrView* error) {
+  const char* cwd = nullptr;
+  int ready[2] = {-1, -1};
+  if (workingDirectory.Length) {
+    if (memchr(workingDirectory.Data, 0, workingDirectory.Length)) {
+      *error = SVL("invalid working directory");
+      return -1;
+    }
+    cwd = StrView_DupCStr(arena, workingDirectory);
+    if (Exec_Pipe(ready) != 0) {
+      *error = SVL("pipe failed");
+      return -1;
+    }
+  }
+
+  pid_t pid = fork();
+  if (pid < 0) *error = SVL("fork failed");
+  if (!cwd) return pid;
+  if (pid == 0) {
+    close(ready[0]);
+    if (chdir(cwd) != 0) _exit(127);
+    ssize_t n;
+    do {
+      n = write(ready[1], "1", 1);
+    } while (n < 0 && errno == EINTR);
+    if (n != 1) _exit(127);
+    close(ready[1]);
+    return 0;
+  }
+  close(ready[1]);
+  if (pid < 0) {
+    close(ready[0]);
+    return -1;
+  }
+  char byteRead;
+  ssize_t n;
+  do {
+    n = read(ready[0], &byteRead, 1);
+  } while (n < 0 && errno == EINTR);
+  close(ready[0]);
+  if (n == 1) return pid;
+  if (n < 0) kill(pid, SIGKILL);
+  while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+  *error = SVL("failed to enter working directory");
+  return -1;
 }
 
 static pthread_once_t g_execSigPipeOnce = PTHREAD_ONCE_INIT;
@@ -1559,7 +1610,7 @@ static void Exec_ApplyLinuxLandlock(const char* const* writableRoots,
 }
 #endif
 
-ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
+ExecResult Exec_RunStreaming(Arena* arena, StrView workingDirectory, StrView command, u32 timeoutMs,
                              volatile i32* abort, ExecChunkFn onData,
                              void* user, const ExecSandbox* sandbox) {
   ExecResult res = {};
@@ -1603,11 +1654,10 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   const char* scrubEnv[96];
   u32 scrubEnvCount = SecretRegistry_CopyScrubbedEnvNames(arena, scrubEnv, 96);
 
-  pid_t pid = fork();
+  pid_t pid = Exec_Fork(arena, workingDirectory, &res.Output);
   if (pid < 0) {
     close(fds[0]);
     close(fds[1]);
-    res.Output = SV("fork failed");
     return res;
   }
   if (pid == 0) {
@@ -1681,7 +1731,6 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
     pid_t waited = waitpid(pid, &status, WNOHANG);
     if (waited == pid) {
       childExited = true;
-      // Drain buffered output without blocking on detached daemons that inherited stdio.
       for (u32 drained = 0; drained < (256u << 10);) {
         struct pollfd dp = {fds[0], POLLIN, 0};
         int dr = poll(&dp, 1, 0);
@@ -1731,7 +1780,7 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   return res;
 }
 
-ExecResult Exec_RunShellInput(Arena* arena, StrView command, StrView input,
+ExecResult Exec_RunShellInput(Arena* arena, StrView workingDirectory, StrView command, StrView input,
                               u32 timeoutMs, volatile i32* abort, StrBuf* output,
                               u32 outputLimit) {
   ExecResult res = {};
@@ -1759,7 +1808,7 @@ ExecResult Exec_RunShellInput(Arena* arena, StrView command, StrView input,
 
   const char* cmd = StrView_DupCStr(arena, command);
 
-  pid_t pid = fork();
+  pid_t pid = Exec_Fork(arena, workingDirectory, &res.Output);
   if (pid < 0) {
     close(fds[0]);
     close(fds[1]);
@@ -1767,7 +1816,6 @@ ExecResult Exec_RunShellInput(Arena* arena, StrView command, StrView input,
       close(outFds[0]);
       close(outFds[1]);
     }
-    res.Output = SV("fork failed");
     return res;
   }
   if (pid == 0) {
@@ -1888,8 +1936,8 @@ struct ExecProcess {
   i32 ExitCode;
 };
 
-ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
-                               StrBuf* err) {
+ExecProcess* Exec_ProcessStart(StrView workingDirectory, StrView command,
+                               const ExecSandbox* sandbox, StrBuf* err) {
   Exec_IgnoreSigPipeOnce();
   Arena mem = ArenaCreate((usize)16 << 10);
 
@@ -1940,13 +1988,14 @@ ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
   const char* scrubEnv[96];
   u32 scrubEnvCount = SecretRegistry_CopyScrubbedEnvNames(&mem, scrubEnv, 96);
 
-  pid_t pid = fork();
+  StrView spawnError = {};
+  pid_t pid = Exec_Fork(&mem, workingDirectory, &spawnError);
   if (pid < 0) {
     close(inPipe[0]);
     close(inPipe[1]);
     close(outPipe[0]);
     close(outPipe[1]);
-    if (err) StrBuf_AppendCStr(err, "fork failed");
+    if (err) StrBuf_Append(err, spawnError);
     ArenaRelease(&mem);
     return nullptr;
   }

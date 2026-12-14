@@ -267,7 +267,7 @@ void TestSecretsRedactionAndEnvScrub() {
                     : SVL("echo \"val=$CLIPPI_SCRUB_TEST_SECRET\"");
   StrBuf execOut = StrBuf_Make(&a, 256);
   ExecResult execRes = Exec_RunStreaming(
-      &a, cmd, 15000, nullptr,
+      &a, {}, cmd, 15000, nullptr,
       [](void* user, StrView chunk) {
         StrBuf_Append((StrBuf*)user, chunk);
         return true;

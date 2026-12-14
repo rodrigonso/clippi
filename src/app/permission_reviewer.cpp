@@ -197,10 +197,9 @@ AgentPermissionReviewer PermissionReviewer_ForProvider(
   ModelPermissionReviewerConfig config = {};
   config.ProviderImpl = provider;
   if (providerEntry && modelId.Length) {
-    const ProviderEntry* resolvedProv = nullptr;
     if (!catalog ||
         !Catalog_ResolveModel(catalog, arena, providerEntry->Id, modelId,
-                              &resolvedProv, &config.ModelInfo)) {
+                              nullptr, &config.ModelInfo)) {
       config.ModelInfo = {};
       config.ModelInfo.Id = modelId;
       config.ModelInfo.Name = modelId;

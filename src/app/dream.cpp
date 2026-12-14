@@ -3,11 +3,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "app/auth_flow.h"
+#include "app/application.h"
 #include "app/event_pump.h"
 #include "app/permission_reviewer.h"
 #include "app/project_trust.h"
-#include "app/runtime.h"
 #include "base/config_file.h"
 #include "base/file_io.h"
 #include "base/process_file_lock.h"
@@ -380,7 +379,9 @@ bool RunAgent(Arena* arena, const DreamRun* run, const DreamPaths* paths,
   progress->ProjectKey = create.ProjectKey;
   DreamProgress_Save(arena, paths->Progress, progress);
 
-  Tool tools[] = {ShellTool()};
+  ShellToolContext shell = {};
+  shell.WorkingDirectory = location->Root;
+  Tool tools[] = {ShellTool(&shell)};
   AgentHarnessConfig config = {};
   config.SystemPrompt = run->SystemPrompt;
   config.ModelInfo = run->ModelInfo;
@@ -408,10 +409,11 @@ bool RunAgent(Arena* arena, const DreamRun* run, const DreamPaths* paths,
   result = AgentHarness_SetModel(&harness, run->ModelInfo, run->ProviderImpl,
                                  run->Profile);
   if (SessionResult_IsOk(result) && run->ResolveAuth &&
-      !ResolvePromptAuth(&harness, &harness.AbortFlag))
+      !ResolvePromptAuth(&harness, run->Interrupt))
     result = SessionResult_Error(SessionStatus::InvalidState,
                                  SVL("no credentials are configured for the dream model"));
-  if (SessionResult_IsOk(result)) result = RunHarnessPrompt(&harness, firstMessage);
+  if (SessionResult_IsOk(result))
+    result = AgentHarness_Run(&harness, firstMessage, run->Interrupt);
 
   out->Message = LastAssistantText(arena, &harness);
   SessionResult closed = AgentHarness_Close(&harness);
@@ -508,16 +510,14 @@ void ExecuteLocked(Arena* arena, const DreamRun* run, const DreamPaths* paths,
     Fail(out, DreamOutcome::Failed, SVL("memory could not be snapshotted"));
     commit = false;
   } else {
-    StrView previous = Sys_CurrentDir(arena);
     StrView error = {};
     bool ran = false;
-    if (!Sys_SetCurrentDir(location->Root)) {
+    if (!Fs_IsDir(location->Root)) {
       error = SVL("could not enter the memory folder");
     } else {
       ran = RunAgent(arena, run, paths,
                      FirstMessage(arena, location, &pending, &state),
                      progress, out, &error);
-      Sys_SetCurrentDir(previous);
     }
     Array<StrView> snapshots = SortedNames(arena, paths->Snapshots, true);
     if (snapshots.Count)
@@ -766,8 +766,8 @@ int Dream_RunCommandLine(Arena* arena, const DreamCommandLine* options) {
     return 1;
   }
   Catalog catalog = {};
-  AppCatalog_Init(&catalog, arena, options->AgentDirectory, {});
-  RuntimeSelection selected = LoadRuntimeSelection(
+  AppCatalog_Init(&catalog, arena, options->AgentDirectory);
+  AppSelection selected = Application_LoadSelection(
       arena, &catalog, options->SettingsPath, options->ModelOverride);
   if (!selected.Settings.Memory) {
     fprintf(stderr, "error: memory is turned off in settings; run /memory on first\n");
@@ -793,15 +793,13 @@ int Dream_RunCommandLine(Arena* arena, const DreamCommandLine* options) {
       arena, DreamPromptTemplate(arena, options, &location, selected.Settings.DefaultTrust, &promptSource),
       &location);
 
-  AppAuth auth = {};
-  auth.Mem = arena;
-  auth.Path = options->AuthPath;
-  auth.ModelCatalog = &catalog;
+  AppAuth auth(options->AuthPath, &catalog);
   JsonlRepository jsonl = {};
   JsonlRepository_Init(&jsonl, options->DataRoot);
   SessionRepository sessions = JsonlRepository_AsRepository(&jsonl);
 
   DreamRun run = {};
+  run.Interrupt = options->Interrupt;
   run.Location = location;
   run.Sources = &sessions;
   run.Sessions = &sessions;
@@ -809,7 +807,7 @@ int Dream_RunCommandLine(Arena* arena, const DreamCommandLine* options) {
   run.Profile = Model_ResolveRequestPreference(&run.ModelInfo, selected.Settings.Profile);
   run.ProviderImpl = App_CreateProvider(arena, dreamProvider, &dreamModel, &auth);
   run.AuthUser = &auth;
-  run.ResolveAuth = AppResolveAuth;
+  run.ResolveAuth = AppAuth_Resolve;
   run.Reviewer = PermissionReviewer_ForProvider(
       arena, &catalog, dreamProvider,
       ProviderModelChoice_Find(&selected.Settings.PermissionReviewerModels, dreamProvider->Id),

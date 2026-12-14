@@ -1,4 +1,3 @@
-# Dot-sourced by build.ps1; relies on its selected toolchain.
 function Write-Changed([string]$Path, [string]$Text) {
     if (-not (Test-Path -LiteralPath $Path) -or [IO.File]::ReadAllText($Path) -cne $Text) {
         [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($false))

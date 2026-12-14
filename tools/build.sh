@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Bash 3.2 compatible.
 set -eo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -132,7 +131,6 @@ if ((core == 0)); then
     configure_args+=("-DCLIPPI_CURL_ARCHIVE:FILEPATH=$curl_archive")
   fi
 fi
-# CMake initializes language flags from CFLAGS/CXXFLAGS, not CPPFLAGS.
 CFLAGS="${CPPFLAGS:-} ${CFLAGS:-}" CXXFLAGS="${CPPFLAGS:-} ${CXXFLAGS:-}" cmake "${configure_args[@]}"
 targets=("$target")
 ((want_tests == 0)) || [[ "$target" == clippi_tests ]] || targets+=(clippi_tests)

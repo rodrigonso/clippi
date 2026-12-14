@@ -195,7 +195,6 @@ SessionResult HookBeforeProvider(void* user, Arena*, AgentTurnKind turn,
                                  AgentHarnessProviderInput* io) {
   AtifExtension* state = (AtifExtension*)user;
   if (!state || turn != AgentTurnKind::Run || !io) return SessionResult_Ok();
-  // Discard a failed attempt before a retry replaces it so retries do not duplicate steps.
   if (attemptIndex > 0 && state->HasPendingAttempt &&
       state->PendingStepIndex < state->Steps.Count) {
     state->Steps.Count = state->PendingStepIndex;

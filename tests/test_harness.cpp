@@ -1519,7 +1519,7 @@ static void TestHarnessTranscriptOwnership() {
 
 static usize HarnessSnapshotArenaBytes(AgentHarness* harness, bool committed) {
   Arena* arenas[] = {&harness->State, &harness->Runtime, &harness->Queued,
-                     &harness->Work, &harness->RunMem, &harness->LastResult};
+                     &harness->Work, &harness->Run.Mem, &harness->LastResult};
   usize bytes = 0;
   for (Arena* arena : arenas) bytes += committed ? arena->Committed : arena->Used;
   return bytes;
@@ -3769,9 +3769,9 @@ SessionResult ReplacementPrepare(void* user, Arena* arena, const AgentTurnContex
   probe->Turns++;
   CHECK(arena == &probe->Harness->Work);
   CHECK(turn->NewMessages.Count == probe->Turns * 2);
-  CHECK(probe->Harness->RunMem.Used <
+  CHECK(probe->Harness->Run.Mem.Used <
         ((usize)turn->NewMessages.Count + 8) * sizeof(Message) * 4);
-  CHECK(probe->Harness->RunMem.Committed < ((usize)1 << 20));
+  CHECK(probe->Harness->Run.Mem.Committed < ((usize)1 << 20));
   ArenaAlloc(arena, probe->Turns == 1 ? (usize)8 << 20 : (usize)128 << 10, 1);
   out->HasModel = probe->Turns <= 306;
   out->HasContext = probe->Turns <= 300 || probe->Turns == 307 || probe->Turns == 309;
@@ -3861,7 +3861,7 @@ void TestHarnessReplacementOwnership() {
   CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
   probe.PrivateBytesBefore = OverridePrivateBytesOutsideWork(&harness);
   CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("go"))));
-  CHECK_ALL(script.Index == 310, probe.Turns == 310, harness.RunMem.Used == 0,
+  CHECK_ALL(script.Index == 310, probe.Turns == 310, harness.Run.Mem.Used == 0,
             harness.Work.Used == 0, harness.Work.Committed <= ((usize)1 << 20),
             StrView_EqCStr(harness.Config.ModelInfo.Id, "script-model"),
             harness.Config.Stream.Profile.Effort == ModelEffort::None);
@@ -4011,9 +4011,9 @@ void TestHarnessOverrideExitOwnership() {
                                     probe.Exit == OverrideExit::AfterError
                                 ? "owned model error" : "owned context error"));
     }
-    CHECK_ALL(probe.AfterTurn, harness.Work.Used == 0, harness.RunMem.Used == 0,
+    CHECK_ALL(probe.AfterTurn, harness.Work.Used == 0, harness.Run.Mem.Used == 0,
               harness.Work.Committed <= ((usize)1 << 20),
-              harness.RunMem.Committed <= ((usize)1 << 20));
+              harness.Run.Mem.Committed <= ((usize)1 << 20));
     CHECK(OverridePrivateBytesOutsideWork(&harness) <=
           privateBytesBefore + ((u64)1 << 20));
     CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
@@ -4512,7 +4512,7 @@ void TestHarnessMutableHookOwnership() {
               StrView_EqCStr(harness.Config.Stream.Request.ToolName, "echo"),
               httpRetry.MaxRetries == 7,
               harness.Config.Stream.Profile.Effort == ModelEffort::None);
-    CHECK_ALL(harness.Work.Used == 0, harness.RunMem.Used == 0, !harness.Running);
+    CHECK_ALL(harness.Work.Used == 0, harness.Run.Mem.Used == 0, !harness.Running);
     Array<SessionRecord> persisted = {};
     CHECK(SessionResult_IsOk(SessionLog_ReadAll(&harness.Log, &arena, &persisted)));
     CheckHookSeed(persisted.Data[1].MessageEntry.Value);
@@ -4936,7 +4936,6 @@ static void TestHarnessPromptCacheKey() {
   model.Id = SVL("test-model");
   model.ContextWindow = 8192;
 
-  // Default key comes from the session's DurableId.
   SessionLog log1 = {};
   CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log1)));
   CacheKeyProbe probe1 = {&arena, {}, 0};
@@ -4952,7 +4951,6 @@ static void TestHarnessPromptCacheKey() {
   CHECK(StrView_Eq(probe1.SeenKey, DurableId_View(&sum1.SessionId)));
   CHECK(SessionResult_IsOk(AgentHarness_Close(&h1)));
 
-  // Explicit config key is preserved, and BeforeProvider hooks can override it.
   SessionLog log2 = {};
   CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log2)));
   CacheKeyProbe probe2 = {&arena, {}, 0};

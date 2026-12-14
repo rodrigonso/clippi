@@ -61,6 +61,7 @@ void TuiBridge_HarnessEvent(void* user, const AgentHarnessEvent* ev) {
                                 message->ErrorMessage);
       break;
     }
+
     case AgentHarnessEventKind::TransientToolStart:
       Tui_ToolStarted(t, ev->Tool.CallId, ev->Tool.Name, ev->Tool.ArgumentsJson);
       break;
@@ -109,4 +110,15 @@ void TuiBridge_HarnessEvent(void* user, const AgentHarnessEvent* ev) {
     default:
       break;
   }
+}
+
+HarnessEventSink TuiBridge_Sink(Tui* tui) {
+  HarnessEventSink sink = {tui, TuiBridge_HarnessEvent};
+  sink.OnSnapshot = [](void* user, const AgentTranscriptSnapshot* snapshot) {
+    Tui* view = (Tui*)user;
+    Tui_ReplaceTranscript(view, snapshot->Transcript.Data, snapshot->Transcript.Count);
+    Tui_SetContextTokens(view, snapshot->ContextTokens);
+  };
+  sink.OnMissedEnd = [](void* user) { Tui_TurnEnded((Tui*)user, TuiTurnOutcome::Succeeded); };
+  return sink;
 }

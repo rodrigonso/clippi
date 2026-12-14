@@ -52,8 +52,6 @@ bool Term_Enter(Term* t) {
 
 void Term_Exit(Term* t) {
   if (!t->Active) return;
-  // Restore Win32 console title before XTWINOPS 23t so hosts without title-stack
-  // support still recover it while hosts with title-stack pop their exact prior title.
   if (g_hasSavedTitle) {
     SetConsoleTitleW(g_savedTitle);
     g_hasSavedTitle = false;

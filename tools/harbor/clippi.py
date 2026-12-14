@@ -1,10 +1,3 @@
-"""Clippi coding agent adapter for Harbor.
-
-Installs the static Linux x86_64 Clippi release binary via ``install.sh`` and
-runs it headlessly with native incremental ATIF v1.6 trajectory export
-(``--trajectory /logs/agent/trajectory.json``).
-"""
-
 from __future__ import annotations
 
 import json
@@ -28,16 +21,6 @@ from harbor.models.model_api_format import ModelApiFormat
 from harbor.models.trajectories import Trajectory
 from harbor.models.trial.paths import EnvironmentPaths
 
-_CLIPPI_PERMISSION_MODE_CHOICES = ("ask", "auto", "yolo")
-_CLIPPI_REASONING_EFFORT_CHOICES = (
-    "none",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultra",
-)
 _CLIPPI_ALL_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"]
 
 _API_FORMAT_TO_CLIPPI_WIRE: dict[ModelApiFormat, str] = {
@@ -100,8 +83,6 @@ class ClippiOptions(InstalledAgentOptions):
 
 
 class Clippi(BaseInstalledAgent):
-    """Clippi native C++23 Freehand coding agent."""
-
     capabilities = AgentCapabilities(
         base_url=True,
         reasoning_effort=True,

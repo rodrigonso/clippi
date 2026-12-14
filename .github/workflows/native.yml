@@ -36,7 +36,7 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: '15.0'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           path: source
@@ -56,7 +56,7 @@ jobs:
         working-directory: source
         run: node --test tools/ci/ci.test.cjs
       - name: Cache pinned curl archive
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: out/curl-cache/curl.tar.xz
           key: curl-archive-v1-${{ runner.os }}-${{ hashFiles('source/cmake/curl.cmake') }}
@@ -64,7 +64,7 @@ jobs:
         run: node source/tools/ci/fetch-curl.cjs source out/curl-cache/curl.tar.xz
       - name: Cache CLI build directory
         if: "!startsWith(github.ref, 'refs/tags/v')"
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             source/out/ci-cli
@@ -106,7 +106,6 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: source
         run: bash tools/build.sh --build-dir out/ci-cli --test --curl-archive "$GITHUB_WORKSPACE/out/curl-cache/curl.tar.xz"
-      # Smoke from the workspace root: outside source/, and not in a temp or home directory.
       - name: Smoke fresh Windows archive outside source
         if: runner.os == 'Windows' && github.event_name != 'pull_request'
         run: node .\source\tools\ci\package.cjs smoke source source\out\ci-cli\packages Windows-x86_64
@@ -115,7 +114,7 @@ jobs:
         run: node source/tools/ci/package.cjs smoke source source/out/ci-cli/packages Darwin-arm64
       - name: Retain only verified runtime archive and checksum
         if: github.event_name != 'pull_request' && (runner.os == 'Windows' || runner.os == 'macOS')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: clippi-${{ matrix.platform }}
           path: |
@@ -131,7 +130,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           path: source
@@ -142,7 +141,7 @@ jobs:
       - name: Install Linux TLS headers
         run: dpkg -s libssl-dev >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev)
       - name: Cache pinned curl archive
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: out/curl-cache/curl.tar.xz
           key: curl-archive-v1-${{ runner.os }}-${{ hashFiles('source/cmake/curl.cmake') }}
@@ -150,7 +149,7 @@ jobs:
         run: node source/tools/ci/fetch-curl.cjs source out/curl-cache/curl.tar.xz
       - name: Cache Linux ASan build directory
         if: "!startsWith(github.ref, 'refs/tags/v')"
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: source/out/ci-asan
           key: linux-asan-v1-${{ steps.runner_env.outputs.key }}-${{ hashFiles('source/cmake/curl.cmake', 'source/CMakeLists.txt', 'source/cmake/prompts.cmake') }}
@@ -164,12 +163,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           path: source
       - name: Cache pinned curl archive
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: out/curl-cache/curl.tar.xz
           key: curl-archive-v1-${{ runner.os }}-${{ hashFiles('source/cmake/curl.cmake') }}
@@ -187,11 +186,10 @@ jobs:
               apk add --no-cache build-base cmake ninja bash tar openssl-dev openssl-libs-static linux-headers git
               bash tools/build.sh --build-dir out/ci-cli --static --test --package --curl-archive /curl-cache/curl.tar.xz
             '
-      # Smoke from the workspace root: outside source/, and not in a temp or home directory.
       - name: Smoke fresh Linux archive outside source
         run: node source/tools/ci/package.cjs smoke source source/out/ci-cli/packages Linux-x86_64
       - name: Retain only verified runtime archive and checksum
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: clippi-Linux-x86_64
           path: |
@@ -207,7 +205,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           path: source
@@ -218,7 +216,7 @@ jobs:
       - name: Install Linux TLS headers
         run: dpkg -s libssl-dev >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev)
       - name: Cache pinned curl archive
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: out/curl-cache/curl.tar.xz
           key: curl-archive-v1-${{ runner.os }}-${{ hashFiles('source/cmake/curl.cmake') }}
@@ -226,7 +224,7 @@ jobs:
         run: node source/tools/ci/fetch-curl.cjs source out/curl-cache/curl.tar.xz
       - name: Cache Linux TSan build directory
         if: "!startsWith(github.ref, 'refs/tags/v')"
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: source/out/ci-tsan
           key: linux-tsan-v1-${{ steps.runner_env.outputs.key }}-${{ hashFiles('source/cmake/curl.cmake', 'source/CMakeLists.txt', 'source/cmake/prompts.cmake') }}
@@ -243,17 +241,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           path: source
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           pattern: clippi-*
           merge-multiple: true
           path: out/release-assets
       - name: Validate assets and create or update draft only
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
             const path = require('node:path');

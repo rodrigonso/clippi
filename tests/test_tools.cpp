@@ -394,7 +394,7 @@ static void RunShellProcessTest(void* user) {
   test->Mem = ArenaCreate((usize)256 << 10);
   ShellCapture_Init(&test->Capture, &test->Mem, test->Directory);
   test->Result = Exec_RunStreaming(
-      &test->Mem, test->Command, 30000, nullptr,
+      &test->Mem, {}, test->Command, 30000, nullptr,
       [](void* ctx, StrView chunk) {
         return ShellCapture_Feed((ShellCapture*)ctx, chunk);
       }, &test->Capture);
@@ -486,7 +486,7 @@ static void TestShellStreamingProcess(Arena* arena) {
 
   StrView hang = ShellTestCommand(arena, "--hang", "10000");
   u64 start = MonotonicMillis();
-  ExecResult timed = Exec_RunStreaming(arena, hang, 100, nullptr, nullptr, nullptr);
+  ExecResult timed = Exec_RunStreaming(arena, {}, hang, 100, nullptr, nullptr, nullptr);
   CHECK_ALL(timed.Spawned, timed.TimedOut, MonotonicMillis() - start < 5000);
 
   volatile i32 abort = 0;
@@ -499,14 +499,14 @@ static void TestShellStreamingProcess(Arena* arena) {
   if (cancelStarted) {
     start = MonotonicMillis();
     ExecResult cancelled =
-        Exec_RunStreaming(arena, hang, 3000, &abort, nullptr, nullptr);
+        Exec_RunStreaming(arena, {}, hang, 3000, &abort, nullptr, nullptr);
     Thread_Join(&canceller);
     CHECK_ALL(cancelled.Spawned, !cancelled.TimedOut,
               MonotonicMillis() - start < 5000);
   }
   u32 calls = 0;
   ExecResult stopped = Exec_RunStreaming(
-      arena, ShellTestCommand(arena, "--flood-stdout", "1000000"),
+      arena, {}, ShellTestCommand(arena, "--flood-stdout", "1000000"),
       5000, nullptr, [](void* user, StrView) {
         (*(u32*)user)++;
         return false;
@@ -516,7 +516,7 @@ static void TestShellStreamingProcess(Arena* arena) {
 #if !defined(_WIN32)
   start = MonotonicMillis();
   ExecResult closedPipe = Exec_RunStreaming(
-      arena, SVL("exec 1>&- 2>&-; sleep 10"), 100, nullptr, nullptr, nullptr);
+      arena, {}, SVL("exec 1>&- 2>&-; sleep 10"), 100, nullptr, nullptr, nullptr);
   CHECK_ALL(closedPipe.Spawned, closedPipe.TimedOut, MonotonicMillis() - start < 5000);
 #endif
 }
@@ -537,6 +537,42 @@ static StrView ReportedOverflowPath(StrView text) {
 
 static void RemoveEmptyDir(const char* path) {
   CLIPPI_RMDIR(path);
+}
+
+static void TestShellWorkingDirectory(Arena* a) {
+  StrView parent = Sys_CurrentDir(a);
+  StrView dir = Fs_Join(a, parent, SVL("clippi shell cwd"));
+  CHECK(Fs_MkdirP(a, dir));
+  StrView marker = Fs_Join(a, dir, SVL("clippi-cwd.txt"));
+  CHECK(File_WriteAll(a, marker, SVL("child-marker\n")) == FileIoResult::Success);
+
+  ShellToolContext shell = {};
+  shell.Directory = Fs_Join(a, dir, SVL("artifacts"));
+  shell.WorkingDirectory = dir;
+  PersistentShellToolContext persistent = {PersistentShellManager_Create(), &shell};
+  Tool tools[] = {ShellTool(&shell), PersistentShellTool(&persistent)};
+  StrView args[] = {SVL("{\"command\":\"cat clippi-cwd.txt\"}"),
+                    SVL("{\"action\":\"start\",\"command\":\"cat clippi-cwd.txt\","
+                        "\"wait_ms\":10000}")};
+  for (u32 i = 0; i < 2; i++) {
+    shell.WorkingDirectory = dir;
+    shell.SandboxEnabled = i == 0;
+    ToolResult out = {};
+    StrBuf err = StrBuf_Make(a, 128);
+    CHECK(RunTool(tools[i], a, args[i], &out, &err));
+    CHECK(out.Content.Count == 1 &&
+          StrView_Contains(out.Content.Data[0].Text, "child-marker"));
+    CHECK(StrView_Eq(Sys_CurrentDir(a), parent));
+
+    shell.WorkingDirectory = marker;
+    out = {};
+    StrBuf_Clear(&err);
+    CHECK(!RunTool(tools[i], a, args[i], &out, &err));
+    CHECK_ALL(err.Length > 0, StrView_Eq(Sys_CurrentDir(a), parent));
+  }
+  PersistentShellManager_Destroy(persistent.Manager);
+  CHECK(Fs_Remove(a, marker));
+  CHECK(Fs_Remove(a, dir));
 }
 
 static void TestShellOverflow(Arena* a) {
@@ -793,14 +829,14 @@ static void TestShell(Arena* a) {
 #if !defined(_WIN32)
 static void RunSleeper(void* user) {
   Arena arena = ArenaCreate();
-  Exec_RunStreaming(&arena, SVL("sleep 1"), 10000, nullptr, nullptr, nullptr);
+  Exec_RunStreaming(&arena, {}, SVL("sleep 1"), 10000, nullptr, nullptr, nullptr);
   ArenaRelease(&arena);
   Atomic_StoreI32((volatile i32*)user, 1);
 }
 
 static u32 ChildDescriptorCount(Arena* a) {
   StrBuf out = StrBuf_Make(a, 32);
-  Exec_RunStreaming(a, SVL("ls /dev/fd | wc -l"), 10000, nullptr, CaptureChunk, &out);
+  Exec_RunStreaming(a, {}, SVL("ls /dev/fd | wc -l"), 10000, nullptr, CaptureChunk, &out);
   return (u32)atoi(StrView_DupCStr(a, StrView_Trim(StrBuf_View(&out))));
 }
 #endif
@@ -1031,7 +1067,7 @@ static void TestExecSandbox(Arena* arena) {
   StrBuf_Append(&readSecret, secretFile);
   StrBuf_AppendChar(&readSecret, '"');
   ExecResult deniedRead = Exec_RunStreaming(
-      arena, StrBuf_View(&readSecret), 5000, nullptr, nullptr, nullptr, &live);
+      arena, {}, StrBuf_View(&readSecret), 5000, nullptr, nullptr, nullptr, &live);
   CHECK_ALL(deniedRead.Spawned, deniedRead.ExitCode != 0);
 
   Fs_RemoveTree(arena, StrBuf_View(&baseDir));
@@ -1066,7 +1102,7 @@ static void TestExecSandbox(Arena* arena) {
       StrBuf_Append(&writeOk, okFile);
       StrBuf_AppendChar(&writeOk, '"');
       ExecResult allowedWrite = Exec_RunStreaming(
-          arena, StrBuf_View(&writeOk), 5000, nullptr, nullptr, nullptr, &live);
+          arena, {}, StrBuf_View(&writeOk), 5000, nullptr, nullptr, nullptr, &live);
       CHECK_ALL(allowedWrite.Spawned, allowedWrite.ExitCode == 0,
                 Fs_Exists(okFile));
 
@@ -1076,7 +1112,7 @@ static void TestExecSandbox(Arena* arena) {
       StrBuf_Append(&writeBlocked, noFile);
       StrBuf_AppendChar(&writeBlocked, '"');
       ExecResult blockedWrite = Exec_RunStreaming(
-          arena, StrBuf_View(&writeBlocked), 5000, nullptr, nullptr, nullptr,
+          arena, {}, StrBuf_View(&writeBlocked), 5000, nullptr, nullptr, nullptr,
           &live);
       CHECK_ALL(blockedWrite.Spawned, blockedWrite.ExitCode != 0,
                 !Fs_Exists(noFile));
@@ -1551,6 +1587,7 @@ void TestTools() {
   TestToolPermissions(&a);
   TestImageMime();
   TestShell(&a);
+  TestShellWorkingDirectory(&a);
   TestPersistentShell(&a);
   TestPersistentShellWaitAndUntil(&a);
   TestSpawnIsolation(&a);

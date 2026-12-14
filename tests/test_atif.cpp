@@ -125,7 +125,6 @@ void TestIncrementalMultiTurnAndMetrics(Arena* arena) {
   CHECK(SessionResult_IsOk(app.Hooks.AfterProvider(
       app.Hooks.User, arena, AgentTurnKind::Run, 0, &turn1)));
 
-  // Before tools finish, assistant reasoning and tool calls must already be flushed.
   JsonValue* midTurn = ReadJson(arena, outPath);
   JsonValue* stepsMid = Json_Get(midTurn, "steps");
   CHECK(Json_IsArray(stepsMid) && stepsMid->Count == 2);
@@ -172,7 +171,6 @@ void TestIncrementalMultiTurnAndMetrics(Arena* arena) {
   CHECK(SessionResult_IsOk(
       app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc, &upd)));
 
-  // Second turn: first attempt fails and is retried; only the final attempt should remain.
   CHECK(SessionResult_IsOk(app.Hooks.BeforeProvider(
       app.Hooks.User, arena, AgentTurnKind::Run, 0, &provIn)));
   Message failed = Message_AssistantEmpty(arena);
