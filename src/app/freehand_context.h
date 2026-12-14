@@ -7,6 +7,7 @@ struct FreehandSigEntry {
   StrView Id;
   StrView Provider;
   StrView Model;
+  WireApi Wire;
   StrView Fingerprint;
   Array<Content> OriginalContent;
 };

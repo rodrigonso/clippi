@@ -360,6 +360,140 @@ Model Wire_MakeListedModel(Arena* arena, StrView id, StrView name,
   return m;
 }
 
+namespace {
+
+bool StartsWithInsensitiveAscii(StrView value, StrView prefix) {
+  return value.Length >= prefix.Length &&
+         StrView_EqInsensitiveAscii(StrView{value.Data, prefix.Length}, prefix);
+}
+
+StrView StripModelVendorPrefix(StrView id) {
+  for (u32 i = id.Length; i > 0; i--) {
+    if (id.Data[i - 1] == '/') return StrView{id.Data + i, id.Length - i};
+  }
+  return id;
+}
+
+bool ParseUintAt(StrView s, u32 pos, u32* outVal, u32* outEnd = nullptr) {
+  if (pos >= s.Length || s.Data[pos] < '0' || s.Data[pos] > '9') return false;
+  u32 val = 0;
+  u32 i = pos;
+  while (i < s.Length && s.Data[i] >= '0' && s.Data[i] <= '9') {
+    if (val < 1000000u) val = val * 10u + (u32)(s.Data[i] - '0');
+    i++;
+  }
+  *outVal = val;
+  if (outEnd) *outEnd = i;
+  return true;
+}
+
+bool ParseVersionPair(StrView s, u32 pos, u32* major, u32* minor) {
+  u32 end = 0;
+  if (!ParseUintAt(s, pos, major, &end)) return false;
+  *minor = 0;
+  if (end + 1 < s.Length && (s.Data[end] == '.' || s.Data[end] == '-')) {
+    u32 m = 0;
+    if (ParseUintAt(s, end + 1, &m) && m < 100u) *minor = m;
+  }
+  return true;
+}
+
+bool ParseClaudeVersion(StrView base, u32* major, u32* minor) {
+  if (!StartsWithInsensitiveAscii(base, SVL("claude-"))) return false;
+  for (u32 i = 7; i < base.Length; i++) {
+    if (i > 7 && base.Data[i - 1] != '-') continue;
+    if (ParseVersionPair(base, i, major, minor)) return true;
+  }
+  return false;
+}
+
+bool IsAdaptiveClaudeVersion(u32 major, u32 minor) {
+  return major > 4 || (major == 4 && minor >= 6);
+}
+
+bool IsOSeriesModel(StrView base) {
+  if (base.Length < 2) return false;
+  if ((base.Data[0] != 'o' && base.Data[0] != 'O') ||
+      (base.Data[1] != '1' && base.Data[1] != '3' && base.Data[1] != '4'))
+    return false;
+  if (base.Length == 2) return true;
+  char next = base.Data[2];
+  return next == '-' || next == '.' || next == ':';
+}
+
+bool ProviderDisablesEffort(StrView providerId) {
+  return StrView_EqInsensitiveAscii(providerId, SVL("deepseek")) ||
+         StrView_EqInsensitiveAscii(providerId, SVL("mistral"));
+}
+
+}
+
+ModelEffort Wire_DefaultEffortForMask(u8 effortMask) {
+  if (!effortMask) return ModelEffort::None;
+  if (effortMask & ModelEffort_Bit(ModelEffort::Medium))
+    return ModelEffort::Medium;
+  if (effortMask & ModelEffort_Bit(ModelEffort::High))
+    return ModelEffort::High;
+  for (u8 i = (u8)ModelEffort::Low; i <= (u8)ModelEffort::Ultra; i++) {
+    if (effortMask & ModelEffort_Bit((ModelEffort)i)) return (ModelEffort)i;
+  }
+  return ModelEffort::None;
+}
+
+bool Wire_AnthropicSupportsAdaptiveThinking(StrView modelId) {
+  u32 major = 0, minor = 0;
+  return ParseClaudeVersion(StripModelVendorPrefix(modelId), &major, &minor) &&
+         IsAdaptiveClaudeVersion(major, minor);
+}
+
+void Wire_InferModelCapabilities(Model* model) {
+  if (!model || !model->Id.Length) return;
+  StrView base = StripModelVendorPrefix(model->Id);
+  u32 major = 0, minor = 0;
+  bool isClaude = ParseClaudeVersion(base, &major, &minor);
+  if (isClaude && IsAdaptiveClaudeVersion(major, minor))
+    model->AdaptiveThinking = true;
+
+  if (!model->EffortMask && !ProviderDisablesEffort(model->Provider)) {
+    if (isClaude) {
+      if (major > 4 || (major == 4 && minor >= 7))
+        model->EffortMask = MODEL_EFFORT_THROUGH_MAX_MASK;
+      else if (major == 4 && minor == 6)
+        model->EffortMask =
+            MODEL_EFFORT_STANDARD_MASK | ModelEffort_Bit(ModelEffort::Max);
+      else if (major == 4 || (major == 3 && minor >= 7))
+        model->EffortMask = MODEL_EFFORT_STANDARD_MASK;
+    } else if (StartsWithInsensitiveAscii(base, SVL("gpt-")) &&
+               ParseVersionPair(base, 4, &major, &minor) && major >= 5 &&
+               !StrView_ContainsInsensitiveAscii(base, SVL("-chat"))) {
+      bool hasXHigh =
+          (major >= 6 || minor >= 2 ||
+           StrView_ContainsInsensitiveAscii(base, SVL("codex"))) &&
+          !StrView_ContainsInsensitiveAscii(base, SVL("mini")) &&
+          !StrView_ContainsInsensitiveAscii(base, SVL("nano"));
+      model->EffortMask =
+          hasXHigh ? (MODEL_EFFORT_STANDARD_MASK | ModelEffort_Bit(ModelEffort::XHigh))
+                   : MODEL_EFFORT_STANDARD_MASK;
+    } else if (IsOSeriesModel(base) ||
+               (StartsWithInsensitiveAscii(base, SVL("gemini-")) &&
+                ParseVersionPair(base, 7, &major, &minor) &&
+                (major > 2 || (major == 2 && minor >= 5))) ||
+               (StartsWithInsensitiveAscii(base, SVL("grok-")) &&
+                ((ParseVersionPair(base, 5, &major, &minor) && major >= 4) ||
+                 StartsWithInsensitiveAscii(base, SVL("grok-3-mini")) ||
+                 StartsWithInsensitiveAscii(base, SVL("grok-code-fast")))) ||
+               model->Reasoning) {
+      model->EffortMask = MODEL_EFFORT_STANDARD_MASK;
+    }
+  }
+
+  if (model->EffortMask) {
+    model->Reasoning = true;
+    if (model->DefaultEffort == ModelEffort::None)
+      model->DefaultEffort = Wire_DefaultEffortForMask(model->EffortMask);
+  }
+}
+
 bool Wire_ParseOpenAIModels(Arena* arena, WireApi api, StrView providerId,
                             StrView baseUrl, StrView responseBody,
                             bool openRouterFilter, ProviderModelList* out) {
@@ -392,22 +526,27 @@ bool Wire_ParseOpenAIModels(Arena* arena, WireApi api, StrView providerId,
                      ? ModelVision::Supported
                      : ModelVision::Unsupported;
     }
-    if (Wire_JsonArrayHasString(params, "reasoning")) {
-      m.Reasoning = true;
-      JsonValue* reasoning = Json_Get(v, "reasoning");
-      JsonValue* efforts = Json_Get(reasoning, "supported_efforts");
-      if (Json_IsArray(efforts)) {
-        for (u32 e = 0; e < efforts->Count; e++) {
-          ModelEffort eff = ModelEffort::None;
-          if (Json_IsString(efforts->Items[e]) &&
-              ModelEffort_Parse(efforts->Items[e]->Str, &eff))
-            m.EffortMask |= ModelEffort_Bit(eff);
+    if (Json_IsArray(params)) {
+      if (Wire_JsonArrayHasString(params, "reasoning")) {
+        m.Reasoning = true;
+        JsonValue* reasoning = Json_Get(v, "reasoning");
+        JsonValue* efforts = Json_Get(reasoning, "supported_efforts");
+        if (Json_IsArray(efforts)) {
+          for (u32 e = 0; e < efforts->Count; e++) {
+            ModelEffort eff = ModelEffort::None;
+            if (Json_IsString(efforts->Items[e]) &&
+                ModelEffort_Parse(efforts->Items[e]->Str, &eff))
+              m.EffortMask |= ModelEffort_Bit(eff);
+          }
         }
+        ModelEffort def = ModelEffort::None;
+        if (ModelEffort_Parse(Json_GetStr(reasoning, "default_effort"), &def) &&
+            Model_SupportsEffort(&m, def))
+          m.DefaultEffort = def;
+        Wire_InferModelCapabilities(&m);
       }
-      ModelEffort def = ModelEffort::None;
-      if (ModelEffort_Parse(Json_GetStr(reasoning, "default_effort"), &def) &&
-          Model_SupportsEffort(&m, def))
-        m.DefaultEffort = def;
+    } else {
+      Wire_InferModelCapabilities(&m);
     }
     out->Models[out->Count++] = m;
   }

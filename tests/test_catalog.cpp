@@ -215,6 +215,7 @@ void TestProviderCacheRoundTrip() {
   models[0].ContextWindow = 200000;
   models[0].MaxTokens = 16384;
   models[0].Reasoning = true;
+  models[0].AdaptiveThinking = true;
   models[0].Vision = ModelVision::Supported;
   models[0].EffortMask = ModelEffort_Bit(ModelEffort::Low) | ModelEffort_Bit(ModelEffort::High);
   models[0].DefaultEffort = ModelEffort::High;
@@ -239,6 +240,7 @@ void TestProviderCacheRoundTrip() {
   CHECK_ALL(m1 != nullptr, m2 != nullptr);
   if (m1) {
     CHECK_ALL(m1->ContextWindow == 200000, m1->MaxTokens == 16384, m1->Reasoning,
+              m1->AdaptiveThinking,
               m1->Vision == ModelVision::Supported,
               m1->DefaultEffort == ModelEffort::High,
               (m1->EffortMask & ModelEffort_Bit(ModelEffort::Low)) != 0);
@@ -337,6 +339,101 @@ void TestApplyLiveModelsPreservesCapabilitiesAndPrunes() {
   ArenaRelease(&a);
 }
 
+void TestCapabilityInferenceAndCustomProviderMaps() {
+  Arena a = ArenaCreate();
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+
+  const ProviderEntry* prov = nullptr;
+  Model manualClaude = {};
+  CHECK(Catalog_ResolveModel(&catalog, &a, SVL("anthropic"),
+                             SVL("claude-opus-5-5"), &prov, &manualClaude));
+  CHECK_ALL(manualClaude.Reasoning, manualClaude.AdaptiveThinking,
+            manualClaude.EffortMask == MODEL_EFFORT_THROUGH_MAX_MASK,
+            manualClaude.DefaultEffort == ModelEffort::Medium,
+            manualClaude.ContextWindow == 200000);
+
+  Model manualO3 = {};
+  CHECK(Catalog_ResolveModel(&catalog, &a, SVL("openai"), SVL("o3"), &prov,
+                             &manualO3));
+  CHECK_ALL(manualO3.Reasoning,
+            manualO3.EffortMask == MODEL_EFFORT_STANDARD_MASK,
+            manualO3.DefaultEffort == ModelEffort::Medium);
+
+  StrView devJson = SVL(
+      "{"
+      "  \"anthropic\": {\"models\": {\"claude-opus-5-5\": {\"id\": \"claude-opus-5-5\", \"reasoning\": true}}},"
+      "  \"deepseek\": {\"models\": {\"deepseek-reasoner\": {\"id\": \"deepseek-reasoner\", \"reasoning\": true}}}"
+      "}");
+  CHECK(Catalog_LoadModelsDevJson(&catalog, devJson));
+  const ProviderEntry* anth = Catalog_FindProvider(&catalog, SVL("anthropic"));
+  const Model* opus55 =
+      anth ? Catalog_FindModelInProvider(anth, SVL("claude-opus-5-5")) : nullptr;
+  CHECK_ALL(opus55 != nullptr, opus55 && opus55->AdaptiveThinking,
+            opus55 && opus55->EffortMask == MODEL_EFFORT_THROUGH_MAX_MASK);
+
+  const ProviderEntry* ds = Catalog_FindProvider(&catalog, SVL("deepseek"));
+  const Model* dsReasoner =
+      ds ? Catalog_FindModelInProvider(ds, SVL("deepseek-reasoner")) : nullptr;
+  CHECK_ALL(dsReasoner != nullptr, dsReasoner && dsReasoner->Reasoning,
+            dsReasoner && dsReasoner->EffortMask == 0);
+
+  StrBuf err = StrBuf_Make(&a, 128);
+  JsonValue* cfg = Json_Parse(
+      &a, SVL("{"
+              "  \"proxy-anth\": {"
+              "    \"api\": \"anthropic-messages\","
+              "    \"baseUrl\": \"https://proxy.example/v1\","
+              "    \"models\": {"
+              "      \"custom-claude\": {"
+              "        \"efforts\": [\"low\", \"high\", \"max\"],"
+              "        \"defaultEffort\": \"high\","
+              "        \"adaptiveThinking\": true,"
+              "        \"vision\": true"
+              "      },"
+              "      \"claude-opus-5-5\": {\"reasoning\": false}"
+              "    }"
+              "  },"
+              "  \"proxy-list\": {"
+              "    \"api\": \"anthropic-messages\","
+              "    \"baseUrl\": \"https://proxy2.example/v1\","
+              "    \"models\": [\"claude-sonnet-5-5\"]"
+              "  }"
+              "}"));
+  CHECK(cfg != nullptr && Catalog_LoadSettingsProviders(&catalog, cfg, &err));
+
+  const ProviderEntry* proxyAnth =
+      Catalog_FindProvider(&catalog, SVL("proxy-anth"));
+  const Model* customClaude =
+      proxyAnth ? Catalog_FindModelInProvider(proxyAnth, SVL("custom-claude"))
+                : nullptr;
+  const Model* disabledClaude =
+      proxyAnth ? Catalog_FindModelInProvider(proxyAnth, SVL("claude-opus-5-5"))
+                : nullptr;
+  CHECK_ALL(customClaude != nullptr,
+            customClaude && customClaude->AdaptiveThinking,
+            customClaude && customClaude->Vision == ModelVision::Supported,
+            customClaude &&
+                customClaude->EffortMask ==
+                    (ModelEffort_Bit(ModelEffort::Low) |
+                     ModelEffort_Bit(ModelEffort::High) |
+                     ModelEffort_Bit(ModelEffort::Max)),
+            customClaude && customClaude->DefaultEffort == ModelEffort::High,
+            disabledClaude != nullptr,
+            disabledClaude && !disabledClaude->Reasoning,
+            disabledClaude && disabledClaude->EffortMask == 0);
+
+  const ProviderEntry* proxyList =
+      Catalog_FindProvider(&catalog, SVL("proxy-list"));
+  const Model* sonnet55 =
+      proxyList ? Catalog_FindModelInProvider(proxyList, SVL("claude-sonnet-5-5"))
+                : nullptr;
+  CHECK_ALL(sonnet55 != nullptr, sonnet55 && sonnet55->AdaptiveThinking,
+            sonnet55 && sonnet55->EffortMask == MODEL_EFFORT_THROUGH_MAX_MASK);
+
+  ArenaRelease(&a);
+}
+
 }
 
 void TestCatalog() {
@@ -346,4 +443,5 @@ void TestCatalog() {
   TestSettingsProvidersAndValidation();
   TestProviderCacheRoundTrip();
   TestApplyLiveModelsPreservesCapabilitiesAndPrunes();
+  TestCapabilityInferenceAndCustomProviderMaps();
 }

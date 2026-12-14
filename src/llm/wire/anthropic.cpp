@@ -10,8 +10,13 @@ bool Eq(StrView value, const char* expected) {
   return StrView_EqCStr(value, expected);
 }
 
-bool SupportsAdaptiveThinking(StrView modelId) {
-  return StrView_Contains(modelId, "4-6") || StrView_Contains(modelId, "4.6");
+bool IsAnthropicEndpoint(StrView baseUrl) {
+  return StrView_ContainsInsensitiveAscii(baseUrl, SVL("api.anthropic.com"));
+}
+
+bool CapSupported(JsonValue* obj, const char* key) {
+  JsonValue* c = Json_Get(obj, key);
+  return Json_IsObject(c) && Json_GetBool(c, "supported", false);
 }
 
 u32 ThinkingBudgetForEffort(ModelEffort effort) {
@@ -28,34 +33,34 @@ u32 ThinkingBudgetForEffort(ModelEffort effort) {
 }
 
 StrView AnthropicEffortName(ModelEffort effort) {
-  switch (effort) {
-    case ModelEffort::Low: return SVL("low");
-    case ModelEffort::Medium: return SVL("medium");
-    case ModelEffort::High: return SVL("high");
-    case ModelEffort::XHigh:
-    case ModelEffort::Max:
-    case ModelEffort::Ultra: return SVL("max");
-    case ModelEffort::None: return {};
-  }
-  return {};
+  if (effort == ModelEffort::Ultra) return SVL("max");
+  return ModelEffort_Name(effort);
 }
 
 u32 BuildAnthropicHeaders(Arena* arena, WireHeader* headers, bool streaming,
-                          const ProviderAuth* auth) {
+                          const ProviderAuth* auth, bool blockBinding) {
   u32 hc = 0;
   if (streaming) headers[hc++] = {SVL("content-type"), SVL("application/json")};
   headers[hc++] = {SVL("accept"),
                    streaming ? SVL("text/event-stream") : SVL("application/json")};
   headers[hc++] = {SVL("anthropic-version"), SVL("2023-06-01")};
+  bool isOAuth = false;
   if (auth && auth->Token.Length) {
-    if (StrView_StartsWith(auth->Token, SVL("sk-ant-oat"))) {
+    isOAuth = StrView_StartsWith(auth->Token, SVL("sk-ant-oat"));
+    if (isOAuth) {
       headers[hc++] = {SVL("authorization"),
                        Wire_FormatBearer(arena, auth->Token)};
-      headers[hc++] = {SVL("anthropic-beta"), SVL("oauth-2025-04-20")};
     } else {
       headers[hc++] = {SVL("x-api-key"), auth->Token};
     }
   }
+  StrView beta =
+      (isOAuth && blockBinding)
+          ? SVL("oauth-2025-04-20,thinking-binding-controls-2026-08-01")
+      : isOAuth      ? SVL("oauth-2025-04-20")
+      : blockBinding ? SVL("thinking-binding-controls-2026-08-01")
+                     : StrView{};
+  if (beta.Length) headers[hc++] = {SVL("anthropic-beta"), beta};
   return hc;
 }
 
@@ -130,8 +135,8 @@ void WriteToolResultPart(StrBuf* out, Arena* arena, const Message* message,
 }
 
 bool WriteAssistantTurn(StrBuf* out, Arena* arena, const Model* model,
-                        const Message* message) {
-  bool replayable = Wire_SignaturesReplayable(message, model);
+                        const Message* message, bool replayThinking) {
+  bool replayable = replayThinking && Wire_SignaturesReplayable(message, model);
   StrBuf blocks = StrBuf_Make(arena, 512);
   bool first = true;
 
@@ -364,24 +369,29 @@ WireRequest Anthropic_BuildRequest(Arena* arena, const Model* model,
                                    const LlmContext* context,
                                    const StreamOptions* options,
                                    StrView baseUrl, const ProviderAuth* auth) {
-  WireRequest req = {};
-  req.Method = SVL("POST");
-  req.Url = Wire_VersionedUrl(arena, baseUrl, "messages");
-  req.Headers = ArenaPushArray(arena, WireHeader, 8);
-  req.HeaderCount = BuildAnthropicHeaders(arena, req.Headers, true, auth);
-
   ModelRequestProfile profile = Model_ResolveRequestProfile(
       model, options ? options->Profile : ModelRequestProfile{});
   LlmRequestControls request =
       options ? options->Request : LlmRequestControls{};
 
   u32 maxTokens = Wire_EffectiveMaxTokens(model, options, 16384u);
-  bool adaptive = SupportsAdaptiveThinking(model->Id);
+  bool adaptive = model->AdaptiveThinking ||
+                  Wire_AnthropicSupportsAdaptiveThinking(model->Id);
   u32 budget = 0;
   if (profile.Effort != ModelEffort::None && !adaptive) {
     budget = ThinkingBudgetForEffort(profile.Effort);
     if (maxTokens <= budget) maxTokens = budget + 4096;
   }
+  bool thinkingEnabled =
+      profile.Effort != ModelEffort::None && (adaptive || budget > 0);
+  bool useBlockBinding = thinkingEnabled && IsAnthropicEndpoint(baseUrl);
+
+  WireRequest req = {};
+  req.Method = SVL("POST");
+  req.Url = Wire_VersionedUrl(arena, baseUrl, "messages");
+  req.Headers = ArenaPushArray(arena, WireHeader, 8);
+  req.HeaderCount =
+      BuildAnthropicHeaders(arena, req.Headers, true, auth, useBlockBinding);
 
   StrBuf out = StrBuf_Make(arena, Wire_EstimateRequestBytes(context));
   StrBuf_AppendCStr(&out, "{\"model\":");
@@ -396,20 +406,27 @@ WireRequest Anthropic_BuildRequest(Arena* arena, const Model* model,
     StrBuf_AppendCStr(&out, ",\"cache_control\":{\"type\":\"ephemeral\"}}]");
   }
 
-  if (profile.Effort != ModelEffort::None) {
+  if (thinkingEnabled) {
     if (adaptive) {
-      StrBuf_AppendCStr(&out, ",\"thinking\":{\"type\":\"adaptive\"}");
+      StrBuf_AppendCStr(&out, ",\"thinking\":{\"type\":\"adaptive\"");
+    } else {
+      StrBuf_AppendCStr(
+          &out, ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":");
+      StrBuf_AppendU64(&out, budget);
+    }
+    if (useBlockBinding) {
+      StrBuf_AppendCStr(
+          &out,
+          ",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}");
+    }
+    StrBuf_AppendChar(&out, '}');
+    if (adaptive) {
       StrView effortName = AnthropicEffortName(profile.Effort);
       if (effortName.Length) {
         StrBuf_AppendCStr(&out, ",\"output_config\":{\"effort\":");
         Json_WriteString(&out, effortName);
         StrBuf_AppendChar(&out, '}');
       }
-    } else if (budget) {
-      StrBuf_AppendCStr(
-          &out, ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":");
-      StrBuf_AppendU64(&out, budget);
-      StrBuf_AppendChar(&out, '}');
     }
   }
 
@@ -457,7 +474,7 @@ WireRequest Anthropic_BuildRequest(Arena* arena, const Model* model,
     if (msg->Kind == Role::Assistant) {
       if (Wire_AssistantIsSendable(msg)) {
         StrBuf turn = StrBuf_Make(arena, 512);
-        if (WriteAssistantTurn(&turn, arena, model, msg)) {
+        if (WriteAssistantTurn(&turn, arena, model, msg, thinkingEnabled)) {
           if (!firstMsg) StrBuf_AppendChar(&out, ',');
           firstMsg = false;
           StrBuf_Append(&out, StrBuf_View(&turn));
@@ -513,7 +530,7 @@ WireModelsRequest Anthropic_BuildModelsRequest(Arena* arena, StrView,
   req.Supported = true;
   req.Url = Wire_VersionedUrl(arena, baseUrl, "models?limit=100");
   req.Headers = ArenaPushArray(arena, WireHeader, 6);
-  req.HeaderCount = BuildAnthropicHeaders(arena, req.Headers, false, auth);
+  req.HeaderCount = BuildAnthropicHeaders(arena, req.Headers, false, auth, false);
   return req;
 }
 
@@ -524,21 +541,46 @@ bool Anthropic_ParseModels(Arena* arena, StrView providerId, StrView baseUrl,
   for (u32 i = 0; i < values->Count; i++) {
     JsonValue* v = values->Items[i];
     if (!Json_IsObject(v)) continue;
+    if (Eq(Json_GetStr(v, "lifecycle"), "retired")) continue;
     StrView id = Json_GetStr(v, "id");
     if (!id.Length) continue;
     Model m = Wire_MakeListedModel(arena, id, Json_GetStr(v, "display_name"),
                                    providerId, baseUrl,
                                    WireApi::AnthropicMessages);
-    m.ContextWindow = 200000;
-    m.MaxTokens = 64000;
-    if (StrView_Contains(id, "claude-opus-4") ||
-        StrView_Contains(id, "claude-sonnet-4") ||
-        StrView_Contains(id, "claude-haiku-4") ||
-        StrView_Contains(id, "claude-3-7")) {
-      m.Reasoning = true;
-      m.EffortMask = SupportsAdaptiveThinking(id) ? MODEL_EFFORT_THROUGH_MAX_MASK
-                                                  : MODEL_EFFORT_STANDARD_MASK;
-      m.DefaultEffort = ModelEffort::Medium;
+    m.ContextWindow = Wire_JsonU32(v, "max_input_tokens");
+    m.MaxTokens = Wire_JsonU32(v, "max_tokens");
+
+    JsonValue* caps = Json_Get(v, "capabilities");
+    if (Json_IsObject(caps)) {
+      JsonValue* imageInput = Json_Get(caps, "image_input");
+      if (Json_IsObject(imageInput)) {
+        m.Vision = Json_GetBool(imageInput, "supported", false)
+                       ? ModelVision::Supported
+                       : ModelVision::Unsupported;
+      }
+      JsonValue* thinking = Json_Get(caps, "thinking");
+      bool thinkingSupported =
+          Json_IsObject(thinking) && Json_GetBool(thinking, "supported", false);
+      if (thinkingSupported) {
+        m.Reasoning = true;
+        JsonValue* types = Json_Get(thinking, "types");
+        if (Json_IsObject(types) && CapSupported(types, "adaptive"))
+          m.AdaptiveThinking = true;
+      }
+      JsonValue* effort = Json_Get(caps, "effort");
+      if (Json_IsObject(effort) && Json_GetBool(effort, "supported", false)) {
+        for (u8 e = (u8)ModelEffort::Low; e <= (u8)ModelEffort::Max; e++) {
+          ModelEffort eff = (ModelEffort)e;
+          if (CapSupported(effort, ModelEffort_Name(eff).Data))
+            m.EffortMask |= ModelEffort_Bit(eff);
+        }
+        if (m.EffortMask) m.Reasoning = true;
+      }
+      if (!m.EffortMask && thinkingSupported)
+        m.EffortMask = MODEL_EFFORT_STANDARD_MASK;
+      m.DefaultEffort = Wire_DefaultEffortForMask(m.EffortMask);
+    } else {
+      Wire_InferModelCapabilities(&m);
     }
     out->Models[out->Count++] = m;
   }

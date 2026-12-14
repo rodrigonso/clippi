@@ -24,6 +24,9 @@ Model MakeModel(Arena* a, StrView providerId, StrView id, StrView name,
   m.ContextWindow = ctx;
   m.MaxTokens = maxOut;
   m.Reasoning = reasoning;
+  m.AdaptiveThinking =
+      api == WireApi::AnthropicMessages &&
+      Wire_AnthropicSupportsAdaptiveThinking(id);
   m.Vision = vision;
   m.EffortMask = effortMask;
   m.DefaultEffort = defaultEffort;
@@ -41,6 +44,13 @@ ProviderEntry* EnsureProvider(Catalog* catalog, StrView id) {
   entry.Headers = Array_Make<ProviderHeader>(catalog->Mem, 4);
   entry.Models = Array_Make<Model>(catalog->Mem, 8);
   return Array_Push(&catalog->Providers, entry);
+}
+
+void ApplyWireDefaults(Model* model) {
+  if (model->Api == WireApi::AnthropicMessages) {
+    if (!model->ContextWindow) model->ContextWindow = 200000;
+    if (!model->MaxTokens) model->MaxTokens = 64000;
+  }
 }
 
 Model MergeModel(Arena* arena, const ProviderEntry* provider,
@@ -81,6 +91,7 @@ Model MergeModel(Arena* arena, const ProviderEntry* provider,
       primary.ContextWindow ? primary.ContextWindow : secondary.ContextWindow;
   merged.MaxTokens =
       primary.MaxTokens ? primary.MaxTokens : secondary.MaxTokens;
+  ApplyWireDefaults(&merged);
   if (primary.EffortMask) {
     merged.EffortMask = primary.EffortMask;
     merged.DefaultEffort = primary.DefaultEffort;
@@ -92,6 +103,8 @@ Model MergeModel(Arena* arena, const ProviderEntry* provider,
   } else {
     merged.Reasoning = primary.Reasoning || secondary.Reasoning;
   }
+  merged.AdaptiveThinking =
+      primary.AdaptiveThinking || secondary.AdaptiveThinking;
   merged.Vision = primary.Vision != ModelVision::Unknown ? primary.Vision
                                                          : secondary.Vision;
 
@@ -181,9 +194,13 @@ bool ParseU32Value(const JsonValue* value, u32* out) {
 }
 
 bool ParseCacheModel(Arena* arena, const ProviderEntry* provider,
-                     const JsonValue* entry, Model* out) {
+                     const JsonValue* entry, Model* out,
+                     StrView fallbackId = {},
+                     bool* explicitNoReasoning = nullptr) {
+  if (explicitNoReasoning) *explicitNoReasoning = false;
   if (!Json_IsObject(entry)) return false;
   StrView id = Json_GetStr(entry, "id");
+  if (!id.Length) id = fallbackId;
   if (!id.Length) return false;
 
   Model m = {};
@@ -213,8 +230,11 @@ bool ParseCacheModel(Arena* arena, const ProviderEntry* provider,
     m.MaxTokens = maxOut;
   }
   JsonValue* reasoning = Json_Get(entry, "reasoning");
-  if (reasoning && reasoning->Kind == JsonKind::Bool)
+  if (reasoning && reasoning->Kind == JsonKind::Bool) {
     m.Reasoning = reasoning->Bool;
+    if (explicitNoReasoning && !reasoning->Bool) *explicitNoReasoning = true;
+  }
+  m.AdaptiveThinking = Json_GetBool(entry, "adaptiveThinking", false);
 
   JsonValue* vision = Json_Get(entry, "vision");
   if (vision && vision->Kind == JsonKind::Bool)
@@ -364,12 +384,13 @@ void Catalog_Init(Catalog* catalog, Arena* arena) {
                      "ANTHROPIC_BASE_URL", "claude-sonnet-4-6",
                      ProviderAuthKind::ApiKey, false, "ANTHROPIC_API_KEY");
   AddBuiltinModel(catalog, "anthropic", "claude-opus-4-6", "Claude Opus 4.6",
-                  200000, 64000, true, MODEL_EFFORT_THROUGH_MAX_MASK,
+                  200000, 64000, true,
+                  MODEL_EFFORT_STANDARD_MASK | ModelEffort_Bit(ModelEffort::Max),
                   ModelEffort::Medium, ModelVision::Supported);
   AddBuiltinModel(catalog, "anthropic", "claude-sonnet-4-6",
                   "Claude Sonnet 4.6", 200000, 64000, true,
-                  MODEL_EFFORT_THROUGH_MAX_MASK, ModelEffort::Medium,
-                  ModelVision::Supported);
+                  MODEL_EFFORT_STANDARD_MASK | ModelEffort_Bit(ModelEffort::Max),
+                  ModelEffort::Medium, ModelVision::Supported);
   AddBuiltinModel(catalog, "anthropic", "claude-sonnet-4-5",
                   "Claude Sonnet 4.5", 200000, 64000, true,
                   MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium,
@@ -519,11 +540,9 @@ bool Catalog_LoadModelsDevJson(Catalog* catalog, StrView json) {
         if (ctx > 0 && ctx <= 0xFFFFFFFFll) model.ContextWindow = (u32)ctx;
         if (out > 0 && out <= 0xFFFFFFFFll) model.MaxTokens = (u32)out;
       }
-      JsonValue* reasoning = Json_Get(mObj, "reasoning");
-      if (reasoning && reasoning->Kind == JsonKind::Bool && reasoning->Bool) {
+      if (Json_GetBool(mObj, "reasoning", false)) {
         model.Reasoning = true;
-        model.EffortMask = MODEL_EFFORT_STANDARD_MASK;
-        model.DefaultEffort = ModelEffort::Medium;
+        Wire_InferModelCapabilities(&model);
       }
       JsonValue* modalities = Json_Get(mObj, "modalities");
       if (Json_IsObject(modalities)) {
@@ -706,9 +725,16 @@ bool Catalog_LoadSettingsProviders(Catalog* catalog, const JsonValue* providersO
 
     JsonValue* modelsVal = Json_Get(obj, "models");
     if (modelsVal) {
+      auto commitModel = [&](Model& parsed, bool explicitNoReasoning) {
+        if (!explicitNoReasoning) Wire_InferModelCapabilities(&parsed);
+        UpsertModel(catalog, provider, parsed, true);
+        if (!provider->DefaultModel.Length)
+          provider->DefaultModel = parsed.Id;
+      };
       if (Json_IsArray(modelsVal)) {
         for (u32 m = 0; m < modelsVal->Count; m++) {
           Model parsed = {};
+          bool explicitNoReasoning = false;
           if (Json_IsString(modelsVal->Items[m]) &&
               modelsVal->Items[m]->Str.Length) {
             parsed = MakeModel(catalog->Mem, provider->Id,
@@ -716,13 +742,12 @@ bool Catalog_LoadSettingsProviders(Catalog* catalog, const JsonValue* providersO
                                provider->BaseUrl, 0, 0, false, 0,
                                ModelEffort::None);
           } else if (!ParseCacheModel(catalog->Mem, provider,
-                                      modelsVal->Items[m], &parsed)) {
+                                      modelsVal->Items[m], &parsed, {},
+                                      &explicitNoReasoning)) {
             if (errorOut) StrBuf_AppendCStr(errorOut, "invalid model entry in provider");
             return false;
           }
-          UpsertModel(catalog, provider, parsed, true);
-          if (!provider->DefaultModel.Length)
-            provider->DefaultModel = parsed.Id;
+          commitModel(parsed, explicitNoReasoning);
         }
       } else if (Json_IsObject(modelsVal)) {
         for (u32 m = 0; m < modelsVal->MemberCount; m++) {
@@ -732,29 +757,14 @@ bool Catalog_LoadSettingsProviders(Catalog* catalog, const JsonValue* providersO
             return false;
           }
           Model parsed = {};
-          if (!ParseCacheModel(catalog->Mem, provider, entry, &parsed)) {
-            if (!Json_Get(entry, "id") && modelsVal->Members[m].Key.Length) {
-              parsed = MakeModel(catalog->Mem, provider->Id,
-                                 modelsVal->Members[m].Key,
-                                 Json_GetStr(entry, "name"), provider->Api,
-                                 provider->BaseUrl,
-                                 (u32)Json_GetInt(entry, "contextWindow", 0),
-                                 (u32)Json_GetInt(entry, "maxTokens", 0),
-                                 Json_GetBool(entry, "reasoning", false), 0,
-                                 ModelEffort::None);
-              StrView mApi = Json_GetStr(entry, "api");
-              if (mApi.Length) WireApi_Parse(mApi, &parsed.Api);
-              StrView mUrl = Json_GetStr(entry, "baseUrl");
-              if (mUrl.Length)
-                parsed.BaseUrl = Dup(catalog->Mem, Wire_TrimTrailingSlash(mUrl));
-            } else {
-              if (errorOut) StrBuf_AppendCStr(errorOut, "invalid model entry in provider");
-              return false;
-            }
+          bool explicitNoReasoning = false;
+          if (!ParseCacheModel(catalog->Mem, provider, entry, &parsed,
+                               modelsVal->Members[m].Key,
+                               &explicitNoReasoning)) {
+            if (errorOut) StrBuf_AppendCStr(errorOut, "invalid model entry in provider");
+            return false;
           }
-          UpsertModel(catalog, provider, parsed, true);
-          if (!provider->DefaultModel.Length)
-            provider->DefaultModel = parsed.Id;
+          commitModel(parsed, explicitNoReasoning);
         }
       } else {
         if (errorOut) StrBuf_AppendCStr(errorOut, "provider models must be an array or object");
@@ -916,6 +926,8 @@ bool Catalog_ResolveModel(const Catalog* catalog, Arena* arena,
     result.Provider = Dup(arena, provider->Id);
     result.Api = provider->Api;
     result.BaseUrl = Catalog_ResolveBaseUrl(arena, provider, nullptr);
+    ApplyWireDefaults(&result);
+    Wire_InferModelCapabilities(&result);
   }
 
   if (outProvider) *outProvider = provider;
@@ -992,6 +1004,8 @@ bool Catalog_SaveProviderCache(StrView dataRoot, StrView providerId,
       StrBuf_AppendU64(&out, m->MaxTokens);
     }
     if (m->Reasoning) StrBuf_AppendCStr(&out, ",\"reasoning\":true");
+    if (m->AdaptiveThinking)
+      StrBuf_AppendCStr(&out, ",\"adaptiveThinking\":true");
     if (m->Vision == ModelVision::Supported)
       StrBuf_AppendCStr(&out, ",\"vision\":true");
     else if (m->Vision == ModelVision::Unsupported)

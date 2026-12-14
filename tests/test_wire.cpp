@@ -363,14 +363,50 @@ void TestCompletionsAdapter() {
       SVL("{\"data\":["
           "{\"id\":\"minimax/minimax-m2.7\",\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]},\"supported_parameters\":[\"tools\"]},"
           "{\"id\":\"openai/gpt-5\",\"architecture\":{\"input_modalities\":[\"text\",\"image\"],\"output_modalities\":[\"text\"]},\"supported_parameters\":[\"tools\"]},"
+          "{\"id\":\"anthropic/claude-opus-5-5\",\"supported_parameters\":[\"tools\",\"reasoning\"]},"
+          "{\"id\":\"custom/thinker\",\"supported_parameters\":[\"tools\",\"reasoning\"]},"
           "{\"id\":\"custom/unknown\",\"supported_parameters\":[\"tools\"]}"
           "]}"),
       &orList));
-  CHECK(orList.Count == 3);
-  if (orList.Count == 3) {
+  CHECK(orList.Count == 5);
+  if (orList.Count == 5) {
     CHECK_ALL(orList.Models[0].Vision == ModelVision::Unsupported,
+              orList.Models[0].EffortMask == 0,
               orList.Models[1].Vision == ModelVision::Supported,
-              orList.Models[2].Vision == ModelVision::Unknown);
+              orList.Models[1].EffortMask == 0,
+              orList.Models[2].Reasoning,
+              orList.Models[2].AdaptiveThinking,
+              orList.Models[2].EffortMask == MODEL_EFFORT_THROUGH_MAX_MASK,
+              orList.Models[2].DefaultEffort == ModelEffort::Medium,
+              orList.Models[3].Reasoning,
+              orList.Models[3].EffortMask == MODEL_EFFORT_STANDARD_MASK,
+              orList.Models[3].DefaultEffort == ModelEffort::Medium,
+              orList.Models[4].Vision == ModelVision::Unknown);
+  }
+
+  ProviderModelList oaList = {};
+  CHECK(adapter->ParseModels(
+      &a, SVL("openai"), SVL("https://api.openai.com/v1"),
+      SVL("{\"data\":[{\"id\":\"o3\"},{\"id\":\"gpt-5.5\"},{\"id\":\"gpt-4.1\"}]}"),
+      &oaList));
+  CHECK(oaList.Count == 3);
+  if (oaList.Count == 3) {
+    CHECK_ALL(oaList.Models[0].EffortMask == MODEL_EFFORT_STANDARD_MASK,
+              oaList.Models[1].EffortMask ==
+                  (MODEL_EFFORT_STANDARD_MASK | ModelEffort_Bit(ModelEffort::XHigh)),
+              oaList.Models[2].EffortMask == 0);
+  }
+
+  ProviderModelList xaiList = {};
+  CHECK(adapter->ParseModels(
+      &a, SVL("xai"), SVL("https://api.x.ai/v1"),
+      SVL("{\"data\":[{\"id\":\"grok-5\"},{\"id\":\"grok-3-mini\"},{\"id\":\"grok-2\"}]}"),
+      &xaiList));
+  CHECK(xaiList.Count == 3);
+  if (xaiList.Count == 3) {
+    CHECK_ALL(xaiList.Models[0].EffortMask == MODEL_EFFORT_STANDARD_MASK,
+              xaiList.Models[1].EffortMask == MODEL_EFFORT_STANDARD_MASK,
+              xaiList.Models[2].EffortMask == 0);
   }
   ArenaRelease(&a);
 }
@@ -403,11 +439,51 @@ void TestAnthropicAdapter() {
             StrView_Contains(req.Body, "\"signature\":\"sig-anth-99\""),
             StrView_Contains(req.Body, "\"type\":\"tool_use\""),
             StrView_Contains(req.Body, "\"type\":\"tool_result\""),
-            StrView_Contains(req.Body, "\"budget_tokens\""));
-  StrView keyHdr = {}, verHdr = {};
+            StrView_Contains(req.Body, "\"budget_tokens\""),
+            StrView_Contains(
+                req.Body,
+                "\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}"));
+  StrView keyHdr = {}, verHdr = {}, betaHdr = {};
   CHECK(FindHeader(req.Headers, req.HeaderCount, "x-api-key", &keyHdr));
   CHECK(FindHeader(req.Headers, req.HeaderCount, "anthropic-version", &verHdr));
-  CHECK_ALL(StrView_EqCStr(keyHdr, "sk-ant-test"), verHdr.Length > 0);
+  CHECK(FindHeader(req.Headers, req.HeaderCount, "anthropic-beta", &betaHdr));
+  CHECK_ALL(StrView_EqCStr(keyHdr, "sk-ant-test"), verHdr.Length > 0,
+            StrView_EqCStr(betaHdr, "thinking-binding-controls-2026-08-01"));
+
+  Model adaptiveModel = model;
+  adaptiveModel.Id = SVL("claude-sonnet-4-6");
+  ProviderAuth oauthAuth = {SVL("sk-ant-oat-test"), {}};
+  WireRequest adaptiveReq = adapter->BuildRequest(
+      &a, &adaptiveModel, &ctx, &opts, SVL("https://api.anthropic.com"),
+      &oauthAuth);
+  StrView oauthBeta = {};
+  CHECK(FindHeader(adaptiveReq.Headers, adaptiveReq.HeaderCount,
+                   "anthropic-beta", &oauthBeta));
+  CHECK_ALL(
+      StrView_Contains(
+          adaptiveReq.Body,
+          "\"thinking\":{\"type\":\"adaptive\","
+          "\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}}"),
+      StrView_EqCStr(
+          oauthBeta,
+          "oauth-2025-04-20,thinking-binding-controls-2026-08-01"));
+
+  WireRequest proxyReq = adapter->BuildRequest(
+      &a, &model, &ctx, &opts, SVL("https://proxy.example.com/v1"), &auth);
+  StrView proxyBeta = {};
+  CHECK_ALL(!StrView_Contains(proxyReq.Body, "block_binding"),
+            !FindHeader(proxyReq.Headers, proxyReq.HeaderCount,
+                        "anthropic-beta", &proxyBeta));
+
+  StreamOptions noThinkOpts = {};
+  WireRequest noThinkReq = adapter->BuildRequest(
+      &a, &model, &ctx, &noThinkOpts,
+      SVL("https://api.anthropic.com/v1"), &auth);
+  StrView noThinkBeta = {};
+  CHECK_ALL(!StrView_Contains(noThinkReq.Body, "block_binding"),
+            !StrView_Contains(noThinkReq.Body, "\"type\":\"thinking\""),
+            !FindHeader(noThinkReq.Headers, noThinkReq.HeaderCount,
+                        "anthropic-beta", &noThinkBeta));
 
   Message out = Message_AssistantEmpty(&a);
   StreamCapture cap = {};
@@ -456,11 +532,69 @@ void TestAnthropicAdapter() {
         StrView_EqCStr(c.ToolArgsJson, "{\"command\":\"ls\"}")) sawTool = true;
   }
   CHECK_ALL(sawThink, sawTool);
+  Model opus55 = model;
+  opus55.Id = SVL("claude-opus-5-5");
+  opus55.AdaptiveThinking = true;
+  opus55.EffortMask = MODEL_EFFORT_THROUGH_MAX_MASK;
+  StreamOptions xhighOpts = {};
+  xhighOpts.Profile.Effort = ModelEffort::XHigh;
+  WireRequest opus55Req = adapter->BuildRequest(
+      &a, &opus55, &ctx, &xhighOpts, SVL("https://api.anthropic.com"), &auth);
+  CHECK_ALL(
+      StrView_Contains(opus55Req.Body, "\"thinking\":{\"type\":\"adaptive\""),
+      StrView_Contains(opus55Req.Body, "\"output_config\":{\"effort\":\"xhigh\"}"));
+
   WireModelsRequest anthModels = adapter->BuildModelsRequest(
       &a, SVL("anthropic"), SVL("https://api.anthropic.com"), &auth, {});
   CHECK_ALL(anthModels.Supported,
             StrView_EqCStr(anthModels.Url,
                            "https://api.anthropic.com/v1/models?limit=100"));
+
+  ProviderModelList anthList = {};
+  CHECK(adapter->ParseModels(
+      &a, SVL("anthropic"), SVL("https://api.anthropic.com"),
+      SVL("{\"data\":["
+          "{\"id\":\"claude-opus-5-5\",\"display_name\":\"Claude Opus 5.5\","
+          "\"lifecycle\":\"active\",\"max_input_tokens\":1000000,\"max_tokens\":128000,"
+          "\"capabilities\":{"
+          "\"image_input\":{\"supported\":true},"
+          "\"thinking\":{\"supported\":true,\"types\":{\"adaptive\":{\"supported\":true},\"enabled\":{\"supported\":true}}},"
+          "\"effort\":{\"supported\":true,\"low\":{\"supported\":true},\"medium\":{\"supported\":true},"
+          "\"high\":{\"supported\":true},\"xhigh\":{\"supported\":true},\"max\":{\"supported\":true}}}},"
+          "{\"id\":\"claude-sonnet-4-5\",\"display_name\":\"Claude Sonnet 4.5\","
+          "\"capabilities\":{"
+          "\"image_input\":{\"supported\":true},"
+          "\"thinking\":{\"supported\":true,\"types\":{\"adaptive\":{\"supported\":false},\"enabled\":{\"supported\":true}}},"
+          "\"effort\":{\"supported\":false}}},"
+          "{\"id\":\"claude-3-5-haiku\",\"display_name\":\"Claude 3.5 Haiku\","
+          "\"capabilities\":{\"image_input\":{\"supported\":false},\"thinking\":{\"supported\":false},\"effort\":{\"supported\":false}}},"
+          "{\"id\":\"claude-legacy-retired\",\"lifecycle\":\"retired\"},"
+          "{\"id\":\"claude-sonnet-5-5\",\"display_name\":\"Claude Sonnet 5.5\"}"
+          "]}"),
+      &anthList));
+  CHECK(anthList.Count == 4);
+  if (anthList.Count == 4) {
+    CHECK_ALL(StrView_EqCStr(anthList.Models[0].Id, "claude-opus-5-5"),
+              anthList.Models[0].ContextWindow == 1000000,
+              anthList.Models[0].MaxTokens == 128000,
+              anthList.Models[0].Vision == ModelVision::Supported,
+              anthList.Models[0].Reasoning,
+              anthList.Models[0].AdaptiveThinking,
+              anthList.Models[0].EffortMask == MODEL_EFFORT_THROUGH_MAX_MASK,
+              anthList.Models[0].DefaultEffort == ModelEffort::Medium,
+              StrView_EqCStr(anthList.Models[1].Id, "claude-sonnet-4-5"),
+              anthList.Models[1].Reasoning,
+              !anthList.Models[1].AdaptiveThinking,
+              anthList.Models[1].EffortMask == MODEL_EFFORT_STANDARD_MASK,
+              StrView_EqCStr(anthList.Models[2].Id, "claude-3-5-haiku"),
+              anthList.Models[2].Vision == ModelVision::Unsupported,
+              !anthList.Models[2].Reasoning,
+              anthList.Models[2].EffortMask == 0,
+              StrView_EqCStr(anthList.Models[3].Id, "claude-sonnet-5-5"),
+              anthList.Models[3].Reasoning,
+              anthList.Models[3].AdaptiveThinking,
+              anthList.Models[3].EffortMask == MODEL_EFFORT_THROUGH_MAX_MASK);
+  }
   ArenaRelease(&a);
 }
 
@@ -530,15 +664,26 @@ void TestGeminiAdapter() {
   ProviderModelList list = {};
   CHECK(adapter->ParseModels(
       &a, SVL("google"), SVL("https://generativelanguage.googleapis.com/v1beta"),
-      SVL("{\"models\":[{\"name\":\"models/gemini-2.5-pro\",\"displayName\":\"Gemini 2.5 Pro\","
+      SVL("{\"models\":["
+          "{\"name\":\"models/gemini-2.5-pro\",\"displayName\":\"Gemini 2.5 Pro\","
           "\"inputTokenLimit\":1048576,\"outputTokenLimit\":65536,"
+          "\"supportedGenerationMethods\":[\"generateContent\"]},"
+          "{\"name\":\"models/gemini-4-pro\",\"displayName\":\"Gemini 4 Pro\","
+          "\"inputTokenLimit\":2097152,\"outputTokenLimit\":65536,"
+          "\"supportedGenerationMethods\":[\"generateContent\"]},"
+          "{\"name\":\"models/gemini-2.5-nothink\",\"thinking\":false,"
           "\"supportedGenerationMethods\":[\"generateContent\"]},"
           "{\"name\":\"models/text-embedding-004\",\"supportedGenerationMethods\":[\"embedContent\"]}]}"),
       &list));
-  CHECK(list.Count == 1);
-  if (list.Count == 1) {
+  CHECK(list.Count == 3);
+  if (list.Count == 3) {
     CHECK_ALL(StrView_EqCStr(list.Models[0].Id, "gemini-2.5-pro"),
-              list.Models[0].ContextWindow == 1048576);
+              list.Models[0].ContextWindow == 1048576,
+              list.Models[0].EffortMask == MODEL_EFFORT_STANDARD_MASK,
+              StrView_EqCStr(list.Models[1].Id, "gemini-4-pro"),
+              list.Models[1].EffortMask == MODEL_EFFORT_STANDARD_MASK,
+              StrView_EqCStr(list.Models[2].Id, "gemini-2.5-nothink"),
+              list.Models[2].EffortMask == 0);
   }
   ArenaRelease(&a);
 }

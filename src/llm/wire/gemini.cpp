@@ -423,12 +423,10 @@ bool Gemini_ParseModels(Arena* arena, StrView providerId, StrView baseUrl,
                                        WireApi::GoogleGemini);
     model.ContextWindow = Wire_JsonU32(v, "inputTokenLimit");
     model.MaxTokens = Wire_JsonU32(v, "outputTokenLimit");
-    if (Json_GetBool(v, "thinking", false) ||
-        StrView_Contains(id, "gemini-2.5") ||
-        StrView_Contains(id, "gemini-3")) {
-      model.Reasoning = true;
-      model.EffortMask = MODEL_EFFORT_STANDARD_MASK;
-      model.DefaultEffort = ModelEffort::Medium;
+    JsonValue* thinking = Json_Get(v, "thinking");
+    if (!thinking || thinking->Kind != JsonKind::Bool || thinking->Bool) {
+      if (thinking && thinking->Kind == JsonKind::Bool) model.Reasoning = true;
+      Wire_InferModelCapabilities(&model);
     }
     out->Models[out->Count++] = model;
   }

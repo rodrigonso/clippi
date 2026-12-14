@@ -147,7 +147,10 @@ StrView RegisterOrFindSignature(FreehandContextExtension* state, Arena* scratch,
                                 const Message* message, StrView fingerprint) {
   for (u32 i = 0; i < state->Signatures.Count; i++) {
     const FreehandSigEntry& entry = state->Signatures.Data[i];
-    if (StrView_Eq(entry.Fingerprint, fingerprint) &&
+    if (entry.Wire == message->Wire &&
+        StrView_Eq(entry.Provider, message->Provider) &&
+        StrView_Eq(entry.Model, message->Model) &&
+        StrView_Eq(entry.Fingerprint, fingerprint) &&
         entry.OriginalContent.Count == message->Content.Count) {
       bool same = true;
       for (u32 j = 0; j < entry.OriginalContent.Count; j++) {
@@ -172,6 +175,7 @@ StrView RegisterOrFindSignature(FreehandContextExtension* state, Arena* scratch,
   entry.Id = id;
   entry.Provider = StrView_Dup(&state->SessionMem, message->Provider);
   entry.Model = StrView_Dup(&state->SessionMem, message->Model);
+  entry.Wire = message->Wire;
   entry.Fingerprint = StrView_Dup(&state->SessionMem, fingerprint);
   entry.OriginalContent = Content_CloneArray(&state->SessionMem, message->Content);
   Array_Push(&state->Signatures, entry);
@@ -229,6 +233,38 @@ u32 UnchangedPrefixCount(const Array<Message>& before,
     count++;
   }
   return count;
+}
+
+void StripMessageSignatures(Message* msg) {
+  if (!HasOpaqueSignature(msg)) return;
+  u32 w = 0;
+  for (u32 i = 0; i < msg->Content.Count; i++) {
+    Content c = msg->Content.Data[i];
+    if (c.Kind == ContentKind::Thinking) continue;
+    c.Signature = {};
+    msg->Content.Data[w++] = c;
+  }
+  msg->Content.Count = w;
+}
+
+void StripMismatchedSignatures(const Array<Message>& before,
+                               Array<Message>* edited) {
+  u32 unchanged = UnchangedPrefixCount(before, *edited);
+  if (unchanged >= edited->Count) return;
+
+  // Keep signatures in the active trailing tool-use loop so Anthropic does not
+  // reject a missing thinking block mid-turn; block_binding handles mismatch.
+  u32 lastUser = 0;
+  for (u32 i = edited->Count; i > 0; i--) {
+    if (edited->Data[i - 1].Kind == Role::User) {
+      lastUser = i - 1;
+      break;
+    }
+  }
+  for (u32 i = unchanged; i < lastUser; i++) {
+    if (edited->Data[i].Kind == Role::Assistant)
+      StripMessageSignatures(&edited->Data[i]);
+  }
 }
 
 u32 EstimateSerializedBytes(const Message* messages, u32 count) {
@@ -556,6 +592,7 @@ bool ParseAndValidateContext(const FreehandContextExtension* state,
             msg.Content = Content_CloneArray(outArena, entry->OriginalContent);
             msg.Provider = StrView_Dup(outArena, entry->Provider);
             msg.Model = StrView_Dup(outArena, entry->Model);
+            msg.Wire = entry->Wire;
           }
         }
       }
@@ -888,6 +925,7 @@ SessionResult HookPrepareNextTurn(void* user, Arena* arena,
 
   if (valid) {
     Array<Message> before = buildCurrentWorking(arena);
+    StripMismatchedSignatures(before, &edited);
     u32 beforeTokens =
         AgentContext_EstimateContextTokens(before.Data, before.Count);
     u32 afterTokens =

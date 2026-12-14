@@ -556,6 +556,111 @@ void TestLargeMultiImagePayload(Arena* arena) {
   app.Shutdown(app.User);
 }
 
+void TestPrefixEditStripsCompletedSignatures(Arena* arena) {
+  StrView dir = MakeTempDir(arena, "freehand_sigprefix");
+  StrView artifacts = JoinPath(arena, dir, "art");
+  CHECK(Fs_MkdirP(arena, artifacts));
+
+  FreehandContextExtension ext = {};
+  FreehandContext_Init(&ext);
+  AppExtension app = FreehandContext_Make(&ext);
+
+  AppSessionContext session = {};
+  session.ArtifactDirectory = artifacts;
+  session.WorkingDirectory = dir;
+  app.SessionChanged(app.User, &session);
+
+  auto makeSignedAssistant = [&](StrView thought, StrView sig, Content body) {
+    Message m = Message_AssistantEmpty(arena);
+    Content t = Content_Thinking(thought);
+    t.Signature = sig;
+    Array_Push(&m.Content, t);
+    Array_Push(&m.Content, body);
+    m.Provider = SVL("anthropic");
+    m.Model = SVL("claude-sonnet-4-6");
+    m.Wire = WireApi::AnthropicMessages;
+    return m;
+  };
+
+  Message user0 = Message_User(arena, SVL("first question"));
+  Message assistant1 = makeSignedAssistant(
+      SVL("thought 1"), SVL("sig-anth-1"), Content_Text(SVL("answer 1")));
+  Message user2 = Message_User(arena, SVL("second question to prune"));
+  Message assistant3 = makeSignedAssistant(
+      SVL("thought 2"), SVL("sig-anth-2"), Content_Text(SVL("answer 2")));
+  Message user4 = Message_User(arena, SVL("prune old turn"));
+  Array<Message> before = Array_Make<Message>(arena, 8);
+  Array_Push(&before, user0);
+  Array_Push(&before, assistant1);
+  Array_Push(&before, user2);
+  Array_Push(&before, assistant3);
+  Array_Push(&before, user4);
+
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeRun(app.Hooks.User, arena, &user4)));
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
+      app.Hooks.User, arena, AgentTurnKind::Run, DurableId{}, &before)));
+
+  Message assistant5 = makeSignedAssistant(
+      SVL("thought 3"), SVL("sig-anth-3"),
+      Content_ToolCall(SVL("c5"), SVL("shell"), SVL("{\"command\":\"edit\"}")));
+  CHECK(SessionResult_IsOk(app.Hooks.AfterProvider(
+      app.Hooks.User, arena, AgentTurnKind::Run, 0, &assistant5)));
+
+  StrView snap = ReadText(arena, ext.ContextPath);
+  CHECK_ALL(Contains(snap, "\"sig\":\"s1\""),
+            Contains(snap, "\"sig\":\"s2\""),
+            Contains(snap, "\"sig\":\"s3\""));
+
+  StrView editedJson = SVL(
+      "[\n"
+      "  {\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"first question\"}]},\n"
+      "  {\"role\":\"assistant\",\"sig\":\"s1\",\"content\":[{\"type\":\"text\",\"text\":\"answer 1\"}]},\n"
+      "  {\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"shortened\"}]},\n"
+      "  {\"role\":\"assistant\",\"sig\":\"s2\",\"content\":[{\"type\":\"text\",\"text\":\"answer 2\"}]},\n"
+      "  {\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"prune old turn\"}]},\n"
+      "  {\"role\":\"assistant\",\"sig\":\"s3\",\"content\":["
+      "{\"type\":\"tool_call\",\"id\":\"c5\",\"name\":\"shell\",\"args\":{\"command\":\"edit\"}}]}\n"
+      "]\n");
+  WriteText(arena, ext.ContextPath, editedJson);
+
+  Message tr5 = Message_ToolResult(arena, SVL("c5"), SVL("shell"), SVL("ok"), false);
+  AgentTurnContext tc = {};
+  tc.Turn = AgentTurnKind::Run;
+  tc.Assistant = &assistant5;
+  tc.ToolResults = Array_Make<Message>(arena, 1);
+  Array_Push(&tc.ToolResults, tr5);
+  tc.Context = Array_Make<Message>(arena, 7);
+  for (u32 i = 0; i < before.Count; i++) Array_Push(&tc.Context, before.Data[i]);
+  Array_Push(&tc.Context, assistant5);
+  Array_Push(&tc.Context, tr5);
+
+  AgentNextTurnUpdate upd = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc, &upd)));
+  CHECK_ALL(upd.HasContext, upd.Context.Count == 7);
+
+  CHECK_ALL(upd.Context.Data[1].Content.Count == 2,
+            upd.Context.Data[1].Content.Data[0].Kind == ContentKind::Thinking,
+            StrView_EqCStr(upd.Context.Data[1].Content.Data[0].Signature, "sig-anth-1"),
+            upd.Context.Data[1].Wire == WireApi::AnthropicMessages);
+
+  CHECK_ALL(upd.Context.Data[3].Content.Count == 1,
+            upd.Context.Data[3].Content.Data[0].Kind == ContentKind::Text,
+            StrView_EqCStr(upd.Context.Data[3].Content.Data[0].Text, "answer 2"),
+            upd.Context.Data[3].Content.Data[0].Signature.Length == 0);
+
+  CHECK_ALL(upd.Context.Data[5].Content.Count == 2,
+            upd.Context.Data[5].Content.Data[0].Kind == ContentKind::Thinking,
+            StrView_EqCStr(upd.Context.Data[5].Content.Data[0].Signature, "sig-anth-3"));
+
+  StrView afterSnap = ReadText(arena, ext.ContextPath);
+  CHECK_ALL(Contains(afterSnap, "\"sig\":\"s1\""),
+            !Contains(afterSnap, "\"sig\":\"s2\""),
+            Contains(afterSnap, "\"sig\":\"s3\""));
+
+  app.Shutdown(app.User);
+}
+
 }
 
 void TestFreehandContext() {
@@ -564,5 +669,6 @@ void TestFreehandContext() {
   TestSnapshotNoOpEditAndPersistence(&arena);
   TestValidationRollback(&arena);
   TestLargeMultiImagePayload(&arena);
+  TestPrefixEditStripsCompletedSignatures(&arena);
   ArenaRelease(&arena);
 }

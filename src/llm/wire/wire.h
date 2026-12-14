@@ -123,6 +123,9 @@ JsonValue* Wire_OpenModelsArray(Arena* arena, StrView responseBody,
                                 const char* arrayKey, ProviderModelList* out);
 Model Wire_MakeListedModel(Arena* arena, StrView id, StrView name,
                            StrView providerId, StrView baseUrl, WireApi api);
+ModelEffort Wire_DefaultEffortForMask(u8 effortMask);
+bool Wire_AnthropicSupportsAdaptiveThinking(StrView modelId);
+void Wire_InferModelCapabilities(Model* model);
 bool Wire_ParseOpenAIModels(Arena* arena, WireApi api, StrView providerId,
                             StrView baseUrl, StrView responseBody,
                             bool openRouterFilter, ProviderModelList* out);

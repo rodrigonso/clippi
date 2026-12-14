@@ -606,8 +606,11 @@ bool Responses_ParseModels(Arena* arena, StrView providerId, StrView baseUrl,
     model.Reasoning = model.EffortMask != 0;
     ModelEffort def = ModelEffort::None;
     if (ModelEffort_Parse(Json_GetStr(value, "default_reasoning_level"), &def) &&
-        Model_SupportsEffort(&model, def))
+        Model_SupportsEffort(&model, def)) {
       model.DefaultEffort = def;
+    } else if (model.EffortMask) {
+      model.DefaultEffort = Wire_DefaultEffortForMask(model.EffortMask);
+    }
 
     f64 priority = Json_GetNum(value, "priority", 0);
     u32 at = out->Count;

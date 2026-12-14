@@ -278,6 +278,7 @@ struct Model {
   u32 ContextWindow;
   u32 MaxTokens;
   bool Reasoning;
+  bool AdaptiveThinking;
   ModelVision Vision;
   u8 EffortMask;
   ModelEffort DefaultEffort;
