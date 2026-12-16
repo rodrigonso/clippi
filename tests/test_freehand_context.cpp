@@ -394,7 +394,8 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   config.ModelInfo.Provider = SVL("a");
   config.ModelInfo.Id = SVL("model");
   FreehandContextExtension ext = {};
-  FreehandContext_Init(&ext, &config);
+  bool enabled = true;
+  FreehandContext_Init(&ext, &config, &enabled);
   AppExtension app = FreehandContext_Make(&ext);
   AppSessionContext session = {};
   session.ArtifactDirectory = MakeTempDir(arena, "freehand switch's $id \xe2\x80\x99");
@@ -451,6 +452,11 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   Array<Message> same = request();
   CHECK(!ext.HasOverride && StrView_Eq(same.Data[2].Content.Data[0].Text, old));
   config.ModelInfo.Provider = SVL("b");
+  enabled = false;
+  Array<Message> inlineOnly = request();
+  CHECK_ALL(!ext.HasOverride, StrView_Eq(inlineOnly.Data[2].Content.Data[0].Text, old),
+            inlineOnly.Data[9].Content.Count == 2);
+  enabled = true;
   Array<Message> switched = request();
   CHECK_ALL(ext.HasOverride, switched.Count == history.Count,
             StrView_EqCStr(switched.Data[2].ToolCallId, "old\"1"),
@@ -505,6 +511,11 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   result(SVL("new2"), shell.Name, large);
   Array_Push(&history, Message_User(arena, SVL("switch again")));
   config.ModelInfo.Id = SVL("other");
+  enabled = false;
+  Array<Message> disabled = request();
+  CHECK_ALL(StrView_Eq(disabled.Data[2].Content.Data[0].Text, notice),
+            StrView_Eq(disabled.Data[7].Content.Data[0].Text, large));
+  enabled = true;
   Array<Message> again = request();
   CHECK(StrView_Eq(again.Data[2].Content.Data[0].Text, notice));
   CHECK(StrView_Eq(again.Data[6].Content.Data[0].Text, running));

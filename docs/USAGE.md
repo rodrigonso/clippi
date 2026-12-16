@@ -62,18 +62,17 @@ Built-in tools: `shell`, `persistent_shell`, and `ask_user`.
 Type `/` to search commands. While busy, only `/debug`, `/exit`, and `/clear`
 act immediately.
 
-- `/auth`, `/model`, `/permissions [ask|auto|yolo|reset|model <id>]`
+- `/auth`, `/model`, `/handoff [on|off]`, `/permissions [ask|auto|yolo|reset|model <id>]`
 - `/session`, `/name [title|--clear]`, `/sessions [all]`, `/resume [id]`
 - `/tree`, `/checkout <entry-id>`, `/fork [entry-id]`
 - `/memory [on|off|restore]`, `/dream [watch]`
 - `/skill:<name>`, `/<template>`
 - `/trust`, `/reload`, `/debug [on|off]`, `/theme [auto|dark|light]`, `/clear`, `/exit`
 
-After `/model` changes the model or provider, Clippi keeps recent shell output
-and moves older large results into [one indexed local file](FREEHAND.md#switching-models-or-providers).
-Each replaced result includes a command to retrieve it using the active shell.
-The transcript stays intact. Under `--no-session`, Clippi removes these files
-when the session closes.
+When you switch models or providers, Clippi keeps recent shell output inline
+and replaces older large results with [retrieval commands](FREEHAND.md#switching-models-or-providers).
+Use `/handoff off` to opt out, `/handoff on` to opt back in, or `/handoff` to
+toggle. Clippi remembers your choice across sessions.
 
 ## JSON mode
 

@@ -84,7 +84,7 @@ void TestSettings() {
             loaded.Profile.ContextWindow == 0, loaded.Theme == TuiThemeMode::Auto,
             loaded.PermissionMode == AgentPermissionMode::Auto,
             !loaded.PermissionReviewerModels.Count,
-            !loaded.YoloAcknowledged);
+            !loaded.YoloAcknowledged, loaded.ModelHandoff);
 
   CHECK_ALL(loaded.Retry.Enabled,
             loaded.Retry.MaxRetries == AGENT_RETRY_DEFAULT_MAX_RETRIES,
@@ -93,6 +93,11 @@ void TestSettings() {
 
   CHECK_ALL(loaded.TurnLimit.Enabled,
             loaded.TurnLimit.MaxTurns == AGENT_TURN_LIMIT_DEFAULT_MAX_TURNS);
+
+  CHECK(ConfigFile_WriteAtomic(
+      &a, SV(path),
+      SVL("{\"provider\":\"anthropic\",\"model\":\"legacy\",\"modelHandoff\":\"off\"}")));
+  CHECK(AppSettings_Load(&a, SV(path), &loaded) == AppSettingsLoadResult::Malformed);
 
   const char* invalidReviewers[] = {"\"m\"", "null", "[]", "{\"openrouter\":\"\"}",
                                     "{\"openrouter\":42}", "{\"\":\"m\"}"};

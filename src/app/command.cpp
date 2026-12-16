@@ -38,6 +38,11 @@ const AppSubcommandSpec kDebugSubcommands[] = {
     {SVL("off"), AppCommandConcurrency::Immediate},
 };
 
+const AppSubcommandSpec kHandoffSubcommands[] = {
+    {SVL("on"), AppCommandConcurrency::QueueAfterTurn},
+    {SVL("off"), AppCommandConcurrency::QueueAfterTurn},
+};
+
 const AppSubcommandSpec kNameSubcommands[] = {
     {SVL("--clear"), AppCommandConcurrency::QueueAfterTurn},
 };
@@ -114,6 +119,10 @@ const AppCommandSpec kCommands[] = {
      SVL("Switch TUI color theme (auto, dark, light)"),
      SVL("Usage: /theme [auto|dark|light]"), AppCommandArgumentPolicy::Optional,
      AppCommandConcurrency::Immediate, SUBCMDS(kThemeSubcommands), false, false},
+    {AppCommandKind::Handoff, SVL("handoff"), {},
+     SVL("Toggle masking older shell output on model or provider switches"),
+     SVL("Usage: /handoff [on|off]"), AppCommandArgumentPolicy::Optional,
+     AppCommandConcurrency::QueueAfterTurn, SUBCMDS(kHandoffSubcommands), false, false},
     {AppCommandKind::Skill, SVL("skill"), {},
      SVL("Run a loaded skill by name"),
      SVL("Usage: /skill:<name> [instructions]"),
@@ -327,6 +336,7 @@ AppCommandDispatchResult AppCommand_Dispatch(StrView input, const AppCommandHand
         case AppCommandKind::Dream: fn = handlers->Dream; break;
         case AppCommandKind::Debug: fn = handlers->Debug; break;
         case AppCommandKind::Theme: fn = handlers->Theme; break;
+        case AppCommandKind::Handoff: fn = handlers->Handoff; break;
         default: break;
       }
     }

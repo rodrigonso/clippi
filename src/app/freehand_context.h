@@ -19,7 +19,9 @@ struct FreehandContextExtension {
   Arena OverrideMem;
   Arena SentMem;
 
+  // Borrowed from the harness and application so model changes and /reload stay in sync.
   const Model* HandoffModel;
+  const bool* HandoffEnabled;
   StrView ContextPath;
   StrView WorkingDirectory;
   bool OwnedTempPath;
@@ -54,7 +56,8 @@ struct FreehandContextExtension {
 };
 
 void FreehandContext_Init(FreehandContextExtension* state,
-                          const AgentHarnessConfig* config = nullptr);
+                          const AgentHarnessConfig* config = nullptr,
+                          const bool* handoffEnabled = nullptr);
 
 AppExtension FreehandContext_Make(FreehandContextExtension* state);
 

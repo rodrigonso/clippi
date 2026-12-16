@@ -9,6 +9,7 @@
 #include "crypto/base64.h"
 #include "crypto/random.h"
 #include "json/json.h"
+#include "term/cell.h"
 #include "tools/exec.h"
 #include "tools/fs.h"
 #include "tools/imagemime.h"
@@ -720,7 +721,10 @@ bool IsShell(StrView name) {
   return StrView_EqCStr(name, "shell") || StrView_EqCStr(name, "persistent_shell");
 }
 
-bool SwitchingModel(const Model& model, const Array<Message>& messages) {
+bool ShouldHandoff(const FreehandContextExtension* state, const Array<Message>& messages) {
+  if (!state->HandoffModel || !state->ContextPath.Length) return false;
+  if (state->HandoffEnabled && !*state->HandoffEnabled) return false;
+  const Model& model = *state->HandoffModel;
   for (u32 i = messages.Count; i > 0; i--) {
     const Message& last = messages.Data[i - 1];
     if (last.Kind != Role::Assistant) continue;
@@ -782,18 +786,17 @@ StrView RetrievalPrefix(Arena* arena, StrView path, bool powerShell) {
   StrBuf prefix = StrBuf_Make(arena, path.Length + 112);
   StrBuf_AppendCStr(&prefix, "[Earlier output. Retrieve: ");
   StrBuf_AppendCStr(&prefix, powerShell ? "$r=[IO.BinaryReader]::new([IO.File]::OpenRead('" : "dd if='");
-  for (u32 i = 0; i < path.Length; i++) {
-    if (path.Data[i] == '\'') {
-      StrBuf_AppendCStr(&prefix, powerShell ? "''" : "'\\''");
-    } else {
-      // PowerShell also treats typographic single quotes as string delimiters.
-      if (powerShell && i + 2 < path.Length && (byte)path.Data[i] == 0xe2 &&
-          (byte)path.Data[i + 1] == 0x80 && (byte)path.Data[i + 2] >= 0x98 &&
-          (byte)path.Data[i + 2] <= 0x9b)
-        StrBuf_Append(&prefix, {path.Data + i, 3});
-      StrBuf_AppendChar(&prefix, path.Data[i]);
-    }
+  u32 start = 0;
+  for (u32 i = 0; i < path.Length;) {
+    u32 cp = Utf8Decode(path, &i);
+    // PowerShell also treats typographic single quotes as string delimiters.
+    if (cp != '\'' && !(powerShell && cp >= 0x2018 && cp <= 0x201b)) continue;
+    StrBuf_Append(&prefix, {path.Data + start, i - start});
+    if (powerShell) StrBuf_AppendUtf8(&prefix, cp);
+    else StrBuf_AppendCStr(&prefix, "\\''");
+    start = i;
   }
+  StrBuf_Append(&prefix, {path.Data + start, path.Length - start});
   StrBuf_AppendCStr(&prefix, powerShell ? "'));try{$r.BaseStream.Position=" : "' bs=1 skip=");
   return StrBuf_View(&prefix);
 }
@@ -865,8 +868,7 @@ SessionResult HookBeforeContext(void* user, Arena* arena, AgentTurnKind turn,
   if (!state->RunHasActiveContext) {
     // Identify the previous model before splicing edits that may omit its metadata.
     u32 durableCount = ioMessages->Count;
-    bool switching = state->HandoffModel && state->ContextPath.Length &&
-                     SwitchingModel(*state->HandoffModel, *ioMessages);
+    bool switching = ShouldHandoff(state, *ioMessages);
     if (durableCount < state->OverrideDurableCount) ClearOverride(state);
     if (state->HasOverride) {
       u32 tailCount = durableCount - state->OverrideDurableCount;
@@ -1123,11 +1125,13 @@ void ExtensionShutdown(void* user) {
 
 }
 
-void FreehandContext_Init(FreehandContextExtension* state, const AgentHarnessConfig* config) {
+void FreehandContext_Init(FreehandContextExtension* state, const AgentHarnessConfig* config,
+                          const bool* handoffEnabled) {
   *state = {};
   for (u32 i = 0; config && i < config->ToolCount; i++) {
     if (!IsShell(config->Tools[i].Name)) continue;
     state->HandoffModel = &config->ModelInfo;
+    state->HandoffEnabled = handoffEnabled;
     break;
   }
   state->SessionMem = ArenaCreate((usize)64 << 20);

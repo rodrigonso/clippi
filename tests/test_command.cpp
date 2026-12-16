@@ -167,7 +167,7 @@ bool PromptTemplate(void* user, const AppCommandUx* ux, StrView name,
 }
 
 void TestParse() {
-  CHECK_ALL(AppCommandSpec_Count() == 19,
+  CHECK_ALL(AppCommandSpec_Count() == 20,
             AppCommandSpec_At(AppCommandSpec_Count()) == nullptr,
             AppCommandSpec_At(0)->Kind == AppCommandKind::Auth,
             StrView_EqCStr(AppCommandSpec_At(0)->Name, "auth"),
@@ -188,13 +188,14 @@ void TestParse() {
             StrView_EqCStr(AppCommandSpec_At(16)->Name, "theme"),
             AppCommandSpec_At(16)->Arguments ==
                 AppCommandArgumentPolicy::Optional,
-            AppCommandSpec_At(17)->Kind == AppCommandKind::Skill,
-            StrView_EqCStr(AppCommandSpec_At(17)->Name, "skill"),
-            AppCommandSpec_At(17)->Arguments ==
+            AppCommandSpec_At(17)->Kind == AppCommandKind::Handoff,
+            AppCommandSpec_At(18)->Kind == AppCommandKind::Skill,
+            StrView_EqCStr(AppCommandSpec_At(18)->Name, "skill"),
+            AppCommandSpec_At(18)->Arguments ==
                 AppCommandArgumentPolicy::Optional,
-            AppCommandSpec_At(18)->Kind == AppCommandKind::Exit,
-            StrView_EqCStr(AppCommandSpec_At(18)->Alias, "quit"),
-            AppCommandSpec_At(18)->Description.Length != 0,
+            AppCommandSpec_At(19)->Kind == AppCommandKind::Exit,
+            StrView_EqCStr(AppCommandSpec_At(19)->Alias, "quit"),
+            AppCommandSpec_At(19)->Description.Length != 0,
             StrView_EqCStr(AppCommand_Usage(AppCommandKind::Resume),
                            "Usage: /resume [session-id]"),
             StrView_EqCStr(AppCommand_Usage(AppCommandKind::Debug),
@@ -523,6 +524,8 @@ void TestEffectiveConcurrency() {
       {SVL("/memory"), AppCommandConcurrency::Immediate},
       {SVL("/dream"), AppCommandConcurrency::Immediate},
       {SVL("/reload"), AppCommandConcurrency::QueueAfterTurn},
+      {SVL("/handoff"), AppCommandConcurrency::QueueAfterTurn},
+      {SVL("/handoff off"), AppCommandConcurrency::QueueAfterTurn},
       {SVL("/name Sprint 1"), AppCommandConcurrency::QueueAfterTurn},
       {SVL("/name --clear"), AppCommandConcurrency::QueueAfterTurn},
       {SVL("/memory on"), AppCommandConcurrency::QueueAfterTurn},

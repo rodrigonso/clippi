@@ -38,9 +38,9 @@ to read just 512 bytes at offset 1024. PowerShell seeks to the byte offset
 with a binary reader and writes the requested bytes to standard output.
 The last line (`tail -n 1 "$path"` in Bash) is a JSON index
 of `tool_call_id`, `offset` and `bytes` for each original result.
-This changes only the working context, including any prior edits, not the
-session transcript. Subsequent turns reuse the references without a
-summarization request.
+The transcript stays intact. Subsequent turns reuse the references without a
+summarization request. Under `--no-session`, Clippi removes the handoff files
+when the session closes.
 
 ## What we learned in practice
 
