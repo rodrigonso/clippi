@@ -32,6 +32,7 @@ struct AppSettings {
   Array<ProviderModelChoice> PermissionReviewerModels;
   bool YoloAcknowledged = false;
   TuiThemeMode Theme = TuiThemeMode::Auto;
+  bool ModelHandoff = true;
   bool Memory = true;
   StrView DreamModel;
   bool HasCacheIdleMinutes = false;

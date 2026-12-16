@@ -346,6 +346,21 @@ void TestFrontendPersistSettings() {
             AgentHarness_GetPermissionMode(&harness) == AgentPermissionMode::Yolo,
             loaded.Theme == TuiThemeMode::Auto);
 
+  CommandCapture capture = {};
+  AppCommandUx ux = {&capture, CaptureCommandNotice, CaptureCommandError};
+  AppCommandHandlers handlers = Frontend_CommandHandlers(&rt);
+  Frontend_DispatchCommand(&rt, SVL("/handoff off"), &handlers, &ux);
+  CHECK(AppSettings_Load(&arena, SV(path), &loaded) == AppSettingsLoadResult::Success);
+  CHECK_ALL(!capture.Errors, !rt.App->Settings.ModelHandoff, !loaded.ModelHandoff);
+  Frontend_DispatchCommand(&rt, SVL("/handoff invalid"), &handlers, &ux);
+  CHECK_ALL(capture.Errors == 1, !rt.App->Settings.ModelHandoff);
+  Frontend_DispatchCommand(&rt, SVL("/handoff"), &handlers, &ux);
+  CHECK(AppSettings_Load(&arena, SV(path), &loaded) == AppSettingsLoadResult::Success);
+  CHECK_ALL(capture.Errors == 1, rt.App->Settings.ModelHandoff, loaded.ModelHandoff);
+  rt.App->SettingsPath = Fs_Join(&arena, SV(path), SVL("not-a-directory.json"));
+  Frontend_DispatchCommand(&rt, SVL("/handoff off"), &handlers, &ux);
+  CHECK_ALL(capture.Errors == 2, rt.App->Settings.ModelHandoff);
+
   AgentPermissionEngine_Close(&harness.Permissions);
   fixtureView.Release();
   remove(path);
@@ -860,7 +875,7 @@ void TestFrontendReviewerReload() {
       &arena, SV(path),
       SVL("{\"provider\":\"openrouter\",\"model\":\"settings-chat\","
           "\"permissionMode\":\"ask\","
-          "\"permissionReviewerThreshold\":0.82,"
+          "\"permissionReviewerThreshold\":0.82,\"modelHandoff\":false,"
           "\"permissionReviewerModels\":{\"openrouter\":\"custom/reviewer\"}}")));
 
   MemoryRepository memory = {};
@@ -909,7 +924,7 @@ void TestFrontendReviewerReload() {
   AppCommandUx ux = {&capture, CaptureCommandNotice, CaptureCommandError};
   AppCommandHandlers handlers = Frontend_CommandHandlers(&rt);
   Frontend_DispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
-  CHECK_ALL(capture.Errors == 0,
+  CHECK_ALL(capture.Errors == 0, !rt.App->Settings.ModelHandoff,
             StrView_EqCStr(Frontend_ReviewerOverride(&rt), "custom/reviewer"),
             StrView_EqCStr(harness.Config.PermissionReviewerModel, "custom/reviewer"),
             StrView_EqCStr(harness.Config.ModelInfo.Id, "active-chat"),
@@ -922,7 +937,7 @@ void TestFrontendReviewerReload() {
   rt.App->Settings.Theme = TuiThemeMode::Dark;
   rt.App->Settings.Memory = false;
   Frontend_DispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
-  CHECK_ALL(capture.Errors == 0, !rt.App->Settings.Memory,
+  CHECK_ALL(capture.Errors == 0, !rt.App->Settings.Memory, !rt.App->Settings.ModelHandoff,
             rt.App->Settings.Theme == TuiThemeMode::Dark,
             StrView_EqCStr(harness.Config.PermissionReviewerModel, "custom/reviewer"),
             AgentHarness_GetPermissionMode(&harness) == AgentPermissionMode::Auto);
@@ -933,7 +948,7 @@ void TestFrontendReviewerReload() {
       SVL("{\"provider\":\"openrouter\",\"model\":\"settings-chat\","
           "\"permissionMode\":\"ask\",\"permissionReviewerModel\":\"jev-latest\"}")));
   Frontend_DispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
-  CHECK_ALL(capture.Errors == 0, !Frontend_ReviewerOverride(&rt).Length,
+  CHECK_ALL(capture.Errors == 0, !Frontend_ReviewerOverride(&rt).Length, rt.App->Settings.ModelHandoff,
             StrView_Eq(harness.Config.PermissionReviewerModel,
                        PermissionReviewer_ModelId(provider, {})),
             Atomic_LoadI32(&harness.Permissions.Revision) > revision);

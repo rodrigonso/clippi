@@ -100,6 +100,21 @@ static bool Shell_CloseOutput(void*, void* file) {
   return fclose((FILE*)file) == 0;
 }
 
+StrView ShellCapture_SaveOutput(Arena* arena, StrView directory, const StrView* chunks,
+                                u32 count) {
+  StrView path = {};
+  void* file = Shell_OpenOutput(nullptr, arena, directory, &path);
+  if (!file) return {};
+  bool written = true;
+  for (u32 i = 0; i < count && written; i++)
+    written = Shell_WriteOutput(nullptr, file, chunks[i]);
+  if (!Shell_CloseOutput(nullptr, file) || !written) {
+    File_Remove(arena, path);
+    return {};
+  }
+  return path;
+}
+
 static constexpr u32 SHELL_TAIL_CAPACITY = TRUNC_MAX_BYTES + 1;
 
 void ShellCapture_Init(ShellCapture* capture, Arena* arena, StrView directory,

@@ -4,11 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "agent/harness.h"
 #include "base/arena.h"
 #include "base/file_io.h"
 #include "crypto/base64.h"
 #include "crypto/random.h"
 #include "json/json.h"
+#include "tools/exec.h"
 #include "tools/fs.h"
 #include "check.h"
 
@@ -346,6 +348,196 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
   app.Shutdown(app.User);
 }
 
+void CheckObservationIndex(Arena* arena, StrView saved, const Message& first,
+                           const Message& second) {
+  u32 payload = first.Content.Data[0].Text.Length + second.Content.Data[0].Text.Length;
+  CHECK(saved.Length > payload && saved.Data[payload] == '\n');
+  if (saved.Length <= payload) return;
+  JsonValue* index = Json_ParseCopy(arena, {saved.Data + payload, saved.Length - payload});
+  CHECK(Json_IsArray(index) && index->Count == 2);
+  if (!Json_IsArray(index) || index->Count != 2) return;
+
+  const Message* originals[] = {&first, &second};
+  for (u32 i = 0; i < index->Count; i++) {
+    const JsonValue* entry = index->Items[i];
+    CHECK(StrView_Eq(Json_GetStr(entry, "tool_call_id"), originals[i]->ToolCallId));
+    u32 offset = (u32)Json_GetInt(entry, "offset", -1);
+    u32 length = (u32)Json_GetInt(entry, "bytes", -1);
+    CHECK(offset <= payload && length <= payload - offset &&
+          StrView_Eq(StrView{saved.Data + offset, length}, originals[i]->Content.Data[0].Text));
+  }
+}
+
+void CheckRetrieval(Arena* arena, StrView notice, StrView expected) {
+  constexpr StrView prefix = SVL("[Earlier output. Retrieve: ");
+  bool valid = StrView_StartsWith(notice, prefix) && StrView_EndsWith(notice, SVL("]"));
+  CHECK(valid);
+  if (!valid) return;
+  StrView command = {notice.Data + prefix.Length, notice.Length - prefix.Length - 1};
+  StrBuf output = StrBuf_Make(arena, expected.Length + 1);
+  ExecResult result = Exec_RunStreaming(
+      arena, {}, command, 15000, nullptr,
+      [](void* user, StrView chunk) {
+        StrBuf_Append((StrBuf*)user, chunk);
+        return true;
+      }, &output);
+  CHECK_ALL(result.Spawned, !result.TimedOut, result.ExitCode == 0,
+            StrView_Eq(StrBuf_View(&output), expected));
+}
+
+void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
+  Tool shell = {};
+  shell.Name = SVL("shell");
+  AgentHarnessConfig config = {};
+  config.Tools = &shell;
+  config.ToolCount = 1;
+  config.ModelInfo.Provider = SVL("a");
+  config.ModelInfo.Id = SVL("model");
+  FreehandContextExtension ext = {};
+  bool enabled = true;
+  FreehandContext_Init(&ext, &config, &enabled);
+  AppExtension app = FreehandContext_Make(&ext);
+  AppSessionContext session = {};
+  session.ArtifactDirectory = MakeTempDir(arena, "freehand switch's $id \xe2\x80\x99");
+  app.SessionChanged(app.User, &session);
+
+  constexpr u32 resultBytes = 15979;
+  char* bytes = ArenaPushArray(arena, char, resultBytes);
+  memset(bytes, 'x', resultBytes);
+  StrView firstLine = SVL("line one\r\n\xc3\xa9\n");
+  memcpy(bytes, firstLine.Data, firstLine.Length);
+  StrView large = {bytes, resultBytes};
+  StrView old = {bytes, 1024};
+  Array<Message> history = Array_Make<Message>(arena, 20);
+  Array_Push(&history, Message_User(arena, SVL("keep the original request")));
+  auto assistant = [&]() {
+    Message msg = Message_AssistantEmpty(arena);
+    msg.Provider = config.ModelInfo.Provider;
+    msg.Model = config.ModelInfo.Id;
+    return msg;
+  };
+  u32 batch = history.Count;
+  Array_Push(&history, assistant());
+  auto result = [&](StrView id, StrView name, StrView text, bool error = false) {
+    Array_Push(&history.Data[batch].Content, Content_ToolCall(id, name, SVL("{}")));
+    Array_Push(&history, Message_ToolResult(arena, id, name, text, error));
+  };
+  result(SVL("old\"1"), shell.Name, old);
+  result(SVL("failed"), shell.Name, large, true);
+  result(SVL("answer"), SVL("ask_user"), large);
+  result(SVL("small"), shell.Name, StrView{bytes, 1023});
+  StrBuf persistent = StrBuf_Make(arena, 16100);
+  constexpr StrView header = SVL("session_id: build\nstatus: running\n");
+  StrBuf_Append(&persistent, header);
+  StrBuf_Append(&persistent, large);
+  result(SVL("running"), SVL("persistent_shell"), StrBuf_View(&persistent));
+  result(SVL("recent1"), shell.Name, large);
+  result(SVL("recent2"), shell.Name, large);
+  CHECK(AgentContext_EstimateContextTokens(history.Data + 7, 2) == 8000);
+  Message answer = assistant();
+  Array_Push(&answer.Content, Content_Thinking(SVL("prior reasoning")));
+  Array_Push(&answer.Content, Content_Text(SVL("continue here")));
+  Array_Push(&history, answer);
+  Array_Push(&history, Message_User(arena, SVL("next")));
+
+  auto request = [&]() {
+    Array<Message> messages = Array_Make<Message>(arena, history.Count);
+    for (u32 i = 0; i < history.Count; i++)
+      Array_Push(&messages, Message_Clone(arena, history.Data[i]));
+    CHECK(SessionResult_IsOk(app.Hooks.BeforeRun(app.User, arena, Array_Last(&messages))));
+    CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
+        app.User, arena, AgentTurnKind::Run, DurableId{}, &messages)));
+    return messages;
+  };
+  Array<Message> same = request();
+  CHECK(!ext.HasOverride && StrView_Eq(same.Data[2].Content.Data[0].Text, old));
+  config.ModelInfo.Provider = SVL("b");
+  enabled = false;
+  Array<Message> inlineOnly = request();
+  CHECK_ALL(!ext.HasOverride, StrView_Eq(inlineOnly.Data[2].Content.Data[0].Text, old),
+            inlineOnly.Data[9].Content.Count == 2);
+  enabled = true;
+  Array<Message> switched = request();
+  CHECK_ALL(ext.HasOverride, switched.Count == history.Count,
+            StrView_EqCStr(switched.Data[2].ToolCallId, "old\"1"),
+            switched.Data[1].Content.Count == 7,
+            switched.Data[9].Content.Count == 1,
+            StrView_EqCStr(switched.Data[9].Content.Data[0].Text, "continue here"));
+  const u32 unchanged[] = {0, 3, 4, 5, 7, 8, 10};
+  for (u32 i : unchanged)
+    CHECK(StrView_Eq(switched.Data[i].Content.Data[0].Text,
+                     history.Data[i].Content.Data[0].Text));
+  StrView notice = switched.Data[2].Content.Data[0].Text;
+  bool listed = false;
+  Array<FsEntry> files = Fs_ListDir(arena, session.ArtifactDirectory, &listed);
+  CHECK(listed && files.Count == 1);
+  if (!listed || files.Count != 1) {
+    app.Shutdown(app.User);
+    return;
+  }
+  StrView path = Fs_Join(arena, session.ArtifactDirectory, files.Data[0].Name);
+  StrView running = switched.Data[6].Content.Data[0].Text;
+  CheckRetrieval(arena, notice, old);
+  CHECK(StrView_StartsWith(running, header));
+  if (running.Length >= header.Length)
+    CheckRetrieval(arena, {running.Data + header.Length, running.Length - header.Length},
+                   StrBuf_View(&persistent));
+  StrView saved = ReadText(arena, path);
+  CheckObservationIndex(arena, saved, history.Data[2], history.Data[6]);
+  CHECK(AgentContext_EstimateContextTokens(switched.Data, switched.Count) + 4000 <
+        AgentContext_EstimateContextTokens(history.Data, history.Count));
+
+  Message reply = assistant();
+  Array_Push(&reply.Content, Content_Text(SVL("resumed")));
+  CHECK(SessionResult_IsOk(app.Hooks.AfterProvider(app.User, arena, AgentTurnKind::Run, 0, &reply)));
+  Array_Push(&history, reply);
+  AgentTurnContext turn = {};
+  turn.Turn = AgentTurnKind::Run;
+  turn.Assistant = &reply;
+  turn.Context = history;
+  AgentNextTurnUpdate update = {};
+  CHECK(SessionResult_IsOk(app.Hooks.PrepareNextTurn(app.User, arena, &turn, &update)));
+  CHECK(!update.HasContext);
+  Array_Push(&history, Message_User(arena, SVL("follow up")));
+  Array<Message> next = request();
+  CHECK(next.Count == history.Count);
+  CHECK(next.Count > 2 && StrView_Eq(next.Data[2].Content.Data[0].Text, notice));
+  CHECK(next.Count >= 2 && StrView_EqCStr(next.Data[next.Count - 2].Content.Data[0].Text, "resumed"));
+  const Message* followUp = Array_Last(&next);
+  CHECK(followUp && StrView_EqCStr(followUp->Content.Data[0].Text, "follow up"));
+  CHECK(StrView_Eq(history.Data[2].Content.Data[0].Text, old));
+
+  batch = history.Count;
+  Array_Push(&history, assistant());
+  result(SVL("new1"), shell.Name, large);
+  result(SVL("new2"), shell.Name, large);
+  Array_Push(&history, Message_User(arena, SVL("switch again")));
+  config.ModelInfo.Id = SVL("other");
+  enabled = false;
+  Array<Message> disabled = request();
+  CHECK_ALL(StrView_Eq(disabled.Data[2].Content.Data[0].Text, notice),
+            StrView_Eq(disabled.Data[7].Content.Data[0].Text, large));
+  enabled = true;
+  Array<Message> again = request();
+  CHECK(StrView_Eq(again.Data[2].Content.Data[0].Text, notice));
+  CHECK(StrView_Eq(again.Data[6].Content.Data[0].Text, running));
+  CheckRetrieval(arena, again.Data[7].Content.Data[0].Text, large);
+  CHECK(!Contains(again.Data[7].Content.Data[0].Text, StrView_DupCStr(arena, files.Data[0].Name)));
+  CHECK(Fs_ListDir(arena, session.ArtifactDirectory, &listed).Count == 3 && listed);
+  CHECK(StrView_Eq(ReadText(arena, path), saved));
+
+  AppSessionContext ephemeral = {};
+  app.SessionChanged(app.User, &ephemeral);
+  Array<Message> changedModel = request();
+  CheckRetrieval(arena, changedModel.Data[2].Content.Data[0].Text, old);
+  CHECK(ext.TempOutputs.Count == 1);
+  StrView temp = ext.TempOutputs.Count ? StrView_Dup(arena, ext.TempOutputs.Data[0]) : StrView{};
+  CHECK(Fs_Exists(temp));
+  app.Shutdown(app.User);
+  CHECK(!Fs_Exists(temp) && Fs_Exists(path));
+  CHECK(Fs_RemoveTree(arena, session.ArtifactDirectory));
+}
+
 void TestValidationRollback(Arena* arena) {
   StrView dir = MakeTempDir(arena, "freehand_invalid");
   StrView artifacts = JoinPath(arena, dir, "art");
@@ -666,6 +858,7 @@ void TestFreehandContext() {
   Arena arena = ArenaCreate((usize)128 << 20);
   TestMeterAndBatchFooter(&arena);
   TestSnapshotNoOpEditAndPersistence(&arena);
+  TestSwitchMasksOnlyOldShellOutput(&arena);
   TestValidationRollback(&arena);
   TestLargeMultiImagePayload(&arena);
   TestPrefixEditStripsCompletedSignatures(&arena);

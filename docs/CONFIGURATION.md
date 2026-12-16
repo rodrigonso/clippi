@@ -41,6 +41,13 @@ Run `/auth` to sign in, update, or remove provider credentials (or set
 select from the live catalog (prompting to sign in if needed), and
 `--logout <provider>` to clear stored credentials from the CLI.
 
+## Model handoff
+
+`modelHandoff` defaults to `true`. Set it to `false` in `~/.clippi/settings.json`
+and run `/reload`, or use `/handoff off` to save the change directly.
+Future model switches keep shell output inline. Existing [references](FREEHAND.md#switching-models-or-providers)
+and manual context edits stay in place.
+
 ## Retries and turn limit
 
 - **Retries:** `maxRetries: 5`, `2s → 4s → 8s → 16s → 16s` backoff.

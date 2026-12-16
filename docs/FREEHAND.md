@@ -20,8 +20,27 @@ Windows support.
 | Minimal, non-prescriptive prompt | Short `prompts/system.md` (~10 lines) describing only available tools and mechanics; no rigid step-by-step workflow. |
 | Shell as the primary actuator | `shell` (Git Bash on Windows with PowerShell fallback, `/bin/bash -lc` on macOS/Linux) with model-controlled `timeout_ms` (default 120,000 ms, up to 3,600,000 ms; `0` disables timeout) and non-blocking return when detached daemons inherit stdio. Large output keeps the tail (2,000 lines / 50 KiB) and spills the full log to `<session>/shell-<hex>.log`. |
 | Long-lived / overlapped shell work | `persistent_shell` manages up to 8 piped cross-turn sessions (`start`, `write`, `read`, `wait_any`, `kill`, `list`) with a 256 KiB ring buffer per session, `until` substring wake triggers, and multi-session multiplexing. |
-| Model-editable working context | `FreehandContextExtension` (`src/app/freehand_context.{h,cpp}`) materializes `<session>/context.json` (or `/tmp/clippi-context-<hex>.json` under `--no-session`) with read-only per-message `idx`, `tokens`, `prefix_tokens`, and `cached` metadata plus `[context.json applied: ...]` prefix-preservation feedback on edit. No automatic compaction runs behind the model's back. |
+| Model-editable working context | `FreehandContextExtension` (`src/app/freehand_context.{h,cpp}`) materializes `<session>/context.json` (or `/tmp/clippi-context-<hex>.json` under `--no-session`) with read-only per-message `idx`, `tokens`, `prefix_tokens`, and `cached` metadata plus `[context.json applied: ...]` prefix-preservation feedback on edit. Switching models or providers can replace older shell outputs with local file references. |
 | Live usage meter | A one-line `[meter]` footer appended to the last tool result of each turn reporting turn number, context fill (`tokens/window (%)`), per-turn cache hit rate, cumulative tokens/cache/output, and elapsed time. |
+
+## Switching models or providers
+
+Before the first request to a different model or provider, Clippi keeps the
+newest 8,000 estimated tokens of successful shell output, including the whole
+result crossing that boundary. Older text outputs of at least 1 KiB can be
+replaced with byte ranges in a single `shell-*.log` file per handoff. Errors,
+user answers, images and tool call IDs stay in place. If there is no shell
+tool or the file cannot be saved, the outputs stay inline.
+
+Each reference includes a ready-to-run command for the configured shell.
+Bash (including Git Bash) uses `dd if='path' bs=1 skip=1024 count=512 2>/dev/null`
+to read just 512 bytes at offset 1024. PowerShell seeks to the byte offset
+with a binary reader and writes the requested bytes to standard output.
+The last line (`tail -n 1 "$path"` in Bash) is a JSON index
+of `tool_call_id`, `offset` and `bytes` for each original result.
+The transcript stays intact. Subsequent turns reuse the references without a
+summarization request. Under `--no-session`, Clippi removes the handoff files
+when the session closes.
 
 ## What we learned in practice
 

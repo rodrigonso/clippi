@@ -194,6 +194,10 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
       return AppSettingsLoadResult::Malformed;
   }
 
+  JsonValue* modelHandoff = Json_Get(root, "modelHandoff");
+  if (modelHandoff && modelHandoff->Kind != JsonKind::Bool)
+    return AppSettingsLoadResult::Malformed;
+
   bool memory = true;
   JsonValue* memoryValue = Json_Get(root, "memory");
   if (memoryValue) {
@@ -268,6 +272,7 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
   out->PermissionReviewerModels = permissionReviewerModels;
   out->YoloAcknowledged = yoloAcknowledged;
   out->Theme = theme;
+  if (modelHandoff) out->ModelHandoff = modelHandoff->Bool;
   out->Memory = memory;
   out->DreamModel = dreamModel;
   out->HasCacheIdleMinutes = hasCacheIdleMinutes;
@@ -343,6 +348,8 @@ bool AppSettings_Save(Arena* a, StrView path, const AppSettings* settings) {
   StrBuf_AppendCStr(&content, settings->YoloAcknowledged ? "true" : "false");
   StrBuf_AppendCStr(&content, ",\"theme\":");
   Json_WriteString(&content, TuiThemeMode_Name(settings->Theme));
+  StrBuf_AppendCStr(&content, ",\"modelHandoff\":");
+  StrBuf_AppendCStr(&content, settings->ModelHandoff ? "true" : "false");
   StrBuf_AppendCStr(&content, ",\"memory\":");
   StrBuf_AppendCStr(&content, settings->Memory ? "true" : "false");
   if (settings->DreamModel.Length) {

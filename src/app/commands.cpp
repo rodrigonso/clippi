@@ -610,6 +610,7 @@ static AppCommandHandlerResult HandleReloadCommand(void* user, const AppCommandU
       AppSettings_Load(&scratch, rt->App->SettingsPath, &settings);
   if (settingsResult == AppSettingsLoadResult::Missing) {
     settings.Theme = current.Theme;
+    settings.ModelHandoff = current.ModelHandoff;
     settings.Memory = current.Memory;
     settings.DreamModel = current.DreamModel;
     settings.HasCacheIdleMinutes = current.HasCacheIdleMinutes;
@@ -677,6 +678,7 @@ static AppCommandHandlerResult HandleReloadCommand(void* user, const AppCommandU
   project->ProjectTrusted = trust.Trusted;
   project->HasProjectResources = hasProjectResources;
   current.Theme = settings.Theme;
+  current.ModelHandoff = settings.ModelHandoff;
   current.Memory = settings.Memory;
   if (!StrView_Eq(current.DreamModel, settings.DreamModel))
     current.DreamModel = StrView_Dup(rt->App->Mem, settings.DreamModel);
@@ -706,6 +708,27 @@ static bool ParseToggleAction(StrView arguments, TuiToggleAction* action) {
   else if (StrView_Eq(arguments, SVL("off"))) *action = TuiToggleAction::Disable;
   else return false;
   return true;
+}
+
+static AppCommandHandlerResult HandleHandoffCommand(void* user, const AppCommandUx*,
+                                                    StrView arguments) {
+  Frontend* rt = (Frontend*)user;
+  TuiToggleAction action;
+  if (!ParseToggleAction(arguments, &action))
+    return {AppCommandHandlerStatus::Failed, AppCommand_Usage(AppCommandKind::Handoff)};
+  if (!rt->Session->Harness || Atomic_LoadI32(&rt->Session->Harness->Running))
+    return {AppCommandHandlerStatus::Failed, SVL("Model handoff can only change while idle.")};
+
+  bool& enabled = rt->App->Settings.ModelHandoff;
+  bool previous = enabled;
+  enabled = action == TuiToggleAction::Toggle ? !previous : action == TuiToggleAction::Enable;
+  if (!Frontend_PersistSettings(rt)) {
+    enabled = previous;
+    return {AppCommandHandlerStatus::Failed,
+            SVL("Could not save settings. Model handoff unchanged.")};
+  }
+  return {AppCommandHandlerStatus::Success, enabled ? SVL("Model handoff on.")
+                                                   : SVL("Model handoff off.")};
 }
 
 static AppCommandHandlerResult HandleDebugCommand(void* user, const AppCommandUx*,
@@ -941,6 +964,7 @@ AppCommandHandlers Frontend_CommandHandlers(Frontend* rt) {
   handlers.Reload = HandleReloadCommand;
   handlers.Memory = HandleMemoryCommand;
   handlers.Dream = HandleDreamCommand;
+  handlers.Handoff = HandleHandoffCommand;
   if (rt->TuiView) handlers.Debug = HandleDebugCommand;
   if (rt->TuiView) handlers.Theme = HandleThemeCommand;
   bool selectorsAvailable = rt->TuiView || Term_IsInteractive();

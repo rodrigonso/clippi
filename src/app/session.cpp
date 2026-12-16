@@ -88,7 +88,7 @@ static bool AttachExtensions(AppSession* session, const Application* app) {
     if (!Register(session, MemoryExtension_Make(session->Memory))) return false;
   }
   session->FreehandContext = ArenaPushStruct(mem, FreehandContextExtension);
-  FreehandContext_Init(session->FreehandContext);
+  FreehandContext_Init(session->FreehandContext, &harness->Config, &app->Settings.ModelHandoff);
   if (!Register(session, FreehandContext_Make(session->FreehandContext))) return false;
   if (app->HookPath.Length) {
     HookExtension* hooks = ArenaPushStruct(mem, HookExtension);
