@@ -31,7 +31,8 @@ bash tools/build.sh --build-dir out/release --test --package
 
 Native CI (`.github/workflows/native.yml`) builds, tests, packages, and smoke-tests
 archives outside the checkout. Tag pushes (`vX.Y.Z` matching `VERSION`) create
-or update a **draft prerelease only**.
+or update a **draft release only** (non-prerelease) and generate GitHub SLSA
+build provenance attestations (`gh attestation verify <archive> -R rodrigonso/clippi`).
 
 Before publishing a draft manually:
 1. Verify `LICENSE`, `THIRD_PARTY_NOTICES.md`, and clean git history.

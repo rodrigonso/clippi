@@ -208,13 +208,14 @@ test('smoke refuses a non-native target', fixture(async () => {
   await assert.rejects(policy.smoke('source', 'out/release-assets', platform), /native target/);
 }));
 
-test('draft creation always requests draft and prerelease', fixture(async () => {
+test('draft creation always requests non-prerelease draft', fixture(async () => {
   assets();
   const mock = mockGithub();
   await prepareDraft(draftOptions(mock));
   assert.equal(mock.writes[0][0], 'create');
   assert.equal(mock.writes[0][1].draft, true);
-  assert.equal(mock.writes[0][1].prerelease, true);
+  assert.equal(mock.writes[0][1].prerelease, false);
+  assert.match(mock.writes[0][1].body, /gh attestation verify/);
   assert.match(mock.writes[0][1].body, /unsigned/);
   assert.equal(mock.writes.filter(([name]) => name === 'upload').length, policy.platforms.length * 2);
 }));

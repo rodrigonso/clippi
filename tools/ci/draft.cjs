@@ -43,14 +43,14 @@ module.exports = async function prepareDraft({ github, context, core }) {
   }
   const details = {
     ...repo, tag_name: tag, target_commitish: context.sha,
-    name: `Clippi ${tag} - unsigned public-alpha preview`,
-    draft: true, prerelease: true,
+    name: `Clippi ${tag}`,
+    draft: true, prerelease: false,
     body: [
-      '## Unsigned public-alpha preview',
+      `## Clippi ${tag}`,
       '',
-      'Standalone native Windows x86_64, macOS 15+ arm64, and Linux x86_64 archives.',
-      'These binaries are unsigned; macOS binaries are also unnotarized.',
-      'SHA256 files detect corruption, not publisher identity or authenticity.',
+      'Standalone native Windows x86_64, macOS 15+ arm64, and Linux x86_64 (static musl) archives.',
+      'Release archives include GitHub SLSA build provenance attestations (`gh attestation verify <archive> -R ' + `${repo.owner}/${repo.repo}\`).`,
+      'OS binaries are unsigned; macOS binaries are unnotarized.',
       '',
       'All native CI builds, offline tests and isolated package --help checks passed in this workflow run.',
       'This does not qualify interactive terminal behavior, HTTPS, or every supported OS version.',

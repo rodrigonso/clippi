@@ -233,13 +233,15 @@ jobs:
         run: bash tools/build.sh --build-dir out/ci-tsan --sanitize thread --config RelWithDebInfo --test --curl-archive "$GITHUB_WORKSPACE/out/curl-cache/curl.tar.xz"
 
   draft:
-    name: Prepare unsigned draft (never publish)
+    name: Prepare release draft (never publish)
     needs: [native, linux-asan, linux-musl, linux-tsan]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -257,3 +259,9 @@ jobs:
             const path = require('node:path');
             const prepareDraft = require(path.join(process.env.GITHUB_WORKSPACE, 'source', 'tools', 'ci', 'draft.cjs'));
             await prepareDraft({ github, context, core });
+      - name: Attest build provenance for release archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            out/release-assets/*.tar.gz
+            out/release-assets/*.zip
