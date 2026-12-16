@@ -71,6 +71,7 @@ act immediately.
 
 After `/model` changes the model or provider, Clippi keeps recent shell output
 and moves older large results into [one indexed local file](FREEHAND.md#switching-models-or-providers).
+Each replaced result includes a command to retrieve it using the active shell.
 The transcript stays intact. Under `--no-session`, Clippi removes these files
 when the session closes.
 

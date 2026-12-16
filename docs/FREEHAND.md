@@ -32,9 +32,11 @@ replaced with byte ranges in a single `shell-*.log` file per handoff. Errors,
 user answers, images and tool call IDs stay in place. If there is no shell
 tool or the file cannot be saved, the outputs stay inline.
 
-Each reference gives the file path, zero-based byte offset and byte count.
-For example, `dd if="$path" bs=1 skip=1024 count=512 2>/dev/null` reads just
-512 bytes at offset 1024. The last line (`tail -n 1 "$path"`) is a JSON index
+Each reference includes a ready-to-run command for the configured shell.
+Bash (including Git Bash) uses `dd if='path' bs=1 skip=1024 count=512 2>/dev/null`
+to read just 512 bytes at offset 1024. PowerShell seeks to the byte offset
+with a binary reader and writes the requested bytes to standard output.
+The last line (`tail -n 1 "$path"` in Bash) is a JSON index
 of `tool_call_id`, `offset` and `bytes` for each original result.
 This changes only the working context, including any prior edits, not the
 session transcript. Subsequent turns reuse the references without a

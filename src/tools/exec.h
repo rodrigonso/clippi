@@ -23,6 +23,7 @@ struct ExecSandbox {
 };
 
 StrView Exec_BuildMacOSSandboxProfile(Arena* arena, const ExecSandbox* sandbox);
+bool Exec_UsesPowerShell();
 StrView Exec_ShellLabel();
 
 ExecResult Exec_RunStreaming(Arena* arena, StrView workingDirectory, StrView command, u32 timeoutMs,

@@ -10,6 +10,7 @@
 #include "crypto/base64.h"
 #include "crypto/random.h"
 #include "json/json.h"
+#include "tools/exec.h"
 #include "tools/fs.h"
 #include "check.h"
 
@@ -367,6 +368,23 @@ void CheckObservationIndex(Arena* arena, StrView saved, const Message& first,
   }
 }
 
+void CheckRetrieval(Arena* arena, StrView notice, StrView expected) {
+  constexpr StrView prefix = SVL("[Earlier output. Retrieve: ");
+  bool valid = StrView_StartsWith(notice, prefix) && StrView_EndsWith(notice, SVL("]"));
+  CHECK(valid);
+  if (!valid) return;
+  StrView command = {notice.Data + prefix.Length, notice.Length - prefix.Length - 1};
+  StrBuf output = StrBuf_Make(arena, expected.Length + 1);
+  ExecResult result = Exec_RunStreaming(
+      arena, {}, command, 15000, nullptr,
+      [](void* user, StrView chunk) {
+        StrBuf_Append((StrBuf*)user, chunk);
+        return true;
+      }, &output);
+  CHECK_ALL(result.Spawned, !result.TimedOut, result.ExitCode == 0,
+            StrView_Eq(StrBuf_View(&output), expected));
+}
+
 void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   Tool shell = {};
   shell.Name = SVL("shell");
@@ -379,7 +397,7 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   FreehandContext_Init(&ext, &config);
   AppExtension app = FreehandContext_Make(&ext);
   AppSessionContext session = {};
-  session.ArtifactDirectory = MakeTempDir(arena, "freehand_switch");
+  session.ArtifactDirectory = MakeTempDir(arena, "freehand switch's $id \xe2\x80\x99");
   app.SessionChanged(app.User, &session);
 
   constexpr u32 resultBytes = 15979;
@@ -408,7 +426,8 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   result(SVL("answer"), SVL("ask_user"), large);
   result(SVL("small"), shell.Name, StrView{bytes, 1023});
   StrBuf persistent = StrBuf_Make(arena, 16100);
-  StrBuf_AppendCStr(&persistent, "session_id: build\nstatus: running\n");
+  constexpr StrView header = SVL("session_id: build\nstatus: running\n");
+  StrBuf_Append(&persistent, header);
   StrBuf_Append(&persistent, large);
   result(SVL("running"), SVL("persistent_shell"), StrBuf_View(&persistent));
   result(SVL("recent1"), shell.Name, large);
@@ -452,14 +471,11 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   }
   StrView path = Fs_Join(arena, session.ArtifactDirectory, files.Data[0].Name);
   StrView running = switched.Data[6].Content.Data[0].Text;
-  CHECK(StrView_StartsWith(notice, SVL("[Earlier tool output: 1024 bytes at offset 0 in ")));
-  CHECK(StrView_StartsWith(running, SVL("session_id: build\nstatus: running\n"
-                                        "[Earlier tool output: 16013 bytes at offset 1024 in ")));
-  StrBuf suffix = StrBuf_Make(arena, path.Length + 2);
-  StrBuf_Append(&suffix, Fs_ToPosix(arena, path));
-  StrBuf_AppendChar(&suffix, ']');
-  CHECK(StrView_EndsWith(notice, StrBuf_View(&suffix)));
-  CHECK(StrView_EndsWith(running, StrBuf_View(&suffix)));
+  CheckRetrieval(arena, notice, old);
+  CHECK(StrView_StartsWith(running, header));
+  if (running.Length >= header.Length)
+    CheckRetrieval(arena, {running.Data + header.Length, running.Length - header.Length},
+                   StrBuf_View(&persistent));
   StrView saved = ReadText(arena, path);
   CheckObservationIndex(arena, saved, history.Data[2], history.Data[6]);
   CHECK(AgentContext_EstimateContextTokens(switched.Data, switched.Count) + 4000 <
@@ -492,15 +508,15 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   Array<Message> again = request();
   CHECK(StrView_Eq(again.Data[2].Content.Data[0].Text, notice));
   CHECK(StrView_Eq(again.Data[6].Content.Data[0].Text, running));
-  CHECK(Contains(again.Data[7].Content.Data[0].Text, "bytes at offset 0"));
-  CHECK(!StrView_EndsWith(again.Data[7].Content.Data[0].Text, StrBuf_View(&suffix)));
+  CheckRetrieval(arena, again.Data[7].Content.Data[0].Text, large);
+  CHECK(!Contains(again.Data[7].Content.Data[0].Text, StrView_DupCStr(arena, files.Data[0].Name)));
   CHECK(Fs_ListDir(arena, session.ArtifactDirectory, &listed).Count == 3 && listed);
   CHECK(StrView_Eq(ReadText(arena, path), saved));
 
   AppSessionContext ephemeral = {};
   app.SessionChanged(app.User, &ephemeral);
   Array<Message> changedModel = request();
-  CHECK(Contains(changedModel.Data[2].Content.Data[0].Text, "bytes at offset 0"));
+  CheckRetrieval(arena, changedModel.Data[2].Content.Data[0].Text, old);
   CHECK(ext.TempOutputs.Count == 1);
   StrView temp = ext.TempOutputs.Count ? StrView_Dup(arena, ext.TempOutputs.Data[0]) : StrView{};
   CHECK(Fs_Exists(temp));

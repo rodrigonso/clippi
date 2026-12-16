@@ -514,13 +514,17 @@ static bool Exec_ResolveWindowsShell(Arena* arena, WinShellSpec* out) {
   return out->Path != nullptr;
 }
 
-StrView Exec_ShellLabel() {
+bool Exec_UsesPowerShell() {
   Arena scratch = ArenaCreate((usize)16 << 10);
   WinShellSpec spec = {};
   bool resolved = Exec_ResolveWindowsShell(&scratch, &spec);
-  bool isBash = resolved && spec.Kind == WinShellKind::GitBash;
+  bool powerShell = !resolved || spec.Kind == WinShellKind::PowerShell;
   ArenaRelease(&scratch);
-  return isBash ? SVL("Windows (Git Bash)") : SVL("Windows (PowerShell)");
+  return powerShell;
+}
+
+StrView Exec_ShellLabel() {
+  return Exec_UsesPowerShell() ? SVL("Windows (PowerShell)") : SVL("Windows (Git Bash)");
 }
 
 static bool Exec_WriteAllWin32(HANDLE h, const char* data, u32 length) {
@@ -1423,6 +1427,8 @@ void Exec_ProcessDestroy(ExecProcess* proc) {
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+bool Exec_UsesPowerShell() { return false; }
 
 StrView Exec_ShellLabel() {
 #if defined(__APPLE__)

@@ -9,6 +9,7 @@
 #include "crypto/base64.h"
 #include "crypto/random.h"
 #include "json/json.h"
+#include "tools/exec.h"
 #include "tools/fs.h"
 #include "tools/imagemime.h"
 #include "tools/shell_capture.h"
@@ -28,7 +29,6 @@ constexpr u64 MAX_TOTAL_IMAGE_B64_BYTES = 48ull * 1024ull * 1024ull;
 constexpr usize CONTEXT_ARENA_RESERVE = (usize)256 << 20;
 constexpr u32 RECENT_OUTPUT_TOKENS = 8000;
 constexpr u32 MIN_MASK_BYTES = 1024;
-constexpr u32 OUTPUT_REFERENCE_OVERHEAD = 96;
 
 void AppendHex16(StrBuf* out, u64 value) {
   static const char* hex = "0123456789abcdef";
@@ -775,9 +775,34 @@ StrView SaveObservations(Arena* arena, StrView dir, const Array<Message>& messag
   return ShellCapture_SaveOutput(arena, dir, chunks, outputs.Count + 1);
 }
 
+StrView RetrievalPrefix(Arena* arena, StrView path, bool powerShell) {
+#if defined(_WIN32)
+  if (!powerShell) path = Fs_ToPosix(arena, path);
+#endif
+  StrBuf prefix = StrBuf_Make(arena, path.Length + 112);
+  StrBuf_AppendCStr(&prefix, "[Earlier output. Retrieve: ");
+  StrBuf_AppendCStr(&prefix, powerShell ? "$r=[IO.BinaryReader]::new([IO.File]::OpenRead('" : "dd if='");
+  for (u32 i = 0; i < path.Length; i++) {
+    if (path.Data[i] == '\'') {
+      StrBuf_AppendCStr(&prefix, powerShell ? "''" : "'\\''");
+    } else {
+      // PowerShell also treats typographic single quotes as string delimiters.
+      if (powerShell && i + 2 < path.Length && (byte)path.Data[i] == 0xe2 &&
+          (byte)path.Data[i + 1] == 0x80 && (byte)path.Data[i + 2] >= 0x98 &&
+          (byte)path.Data[i + 2] <= 0x9b)
+        StrBuf_Append(&prefix, {path.Data + i, 3});
+      StrBuf_AppendChar(&prefix, path.Data[i]);
+    }
+  }
+  StrBuf_AppendCStr(&prefix, powerShell ? "'));try{$r.BaseStream.Position=" : "' bs=1 skip=");
+  return StrBuf_View(&prefix);
+}
+
 bool MaskOldOutputs(FreehandContextExtension* state, Arena* arena,
                     Array<Message>* messages) {
   Array<Observation> outputs = {nullptr, 0, 0, arena};
+  bool powerShell = Exec_UsesPowerShell();
+  u32 overhead = powerShell ? 256 : 112;
   u32 recent = 0;
   for (u32 i = messages->Count; i > 0; i--) {
     const Message& msg = messages->Data[i - 1];
@@ -795,8 +820,7 @@ bool MaskOldOutputs(FreehandContextExtension* state, Arena* arena,
       continue;
     }
     u32 bodyBytes = text.Length - headerBytes;
-    if (bodyBytes >= MIN_MASK_BYTES &&
-        bodyBytes > state->ContextPath.Length + OUTPUT_REFERENCE_OVERHEAD)
+    if (bodyBytes >= MIN_MASK_BYTES && bodyBytes > state->ContextPath.Length + overhead)
       Array_Push(&outputs, Observation{i - 1, headerBytes, 0});
   }
   if (!outputs.Count) return false;
@@ -808,22 +832,19 @@ bool MaskOldOutputs(FreehandContextExtension* state, Arena* arena,
   }
   if (state->OwnedTempPath)
     Array_Push(&state->TempOutputs, StrView_Dup(&state->SessionMem, path));
-#if defined(_WIN32)
-  path = Fs_ToPosix(arena, path);
-#endif
+  StrView prefix = RetrievalPrefix(arena, path, powerShell);
   for (u32 i = 0; i < outputs.Count; i++) {
     const Observation& output = outputs.Data[i];
     Content& content = messages->Data[output.MessageIndex].Content.Data[0];
-    StrBuf notice = StrBuf_Make(arena, output.HeaderBytes + path.Length +
-                                          OUTPUT_REFERENCE_OVERHEAD);
+    StrBuf notice = StrBuf_Make(arena, output.HeaderBytes + path.Length + overhead);
     StrBuf_Append(&notice, StrView{content.Text.Data, output.HeaderBytes});
-    StrBuf_AppendCStr(&notice, "[Earlier tool output: ");
-    StrBuf_AppendU64(&notice, content.Text.Length);
-    StrBuf_AppendCStr(&notice, " bytes at offset ");
+    StrBuf_Append(&notice, prefix);
     StrBuf_AppendU64(&notice, output.Offset);
-    StrBuf_AppendCStr(&notice, " in ");
-    StrBuf_Append(&notice, path);
-    StrBuf_AppendChar(&notice, ']');
+    StrBuf_AppendCStr(&notice, powerShell ? ";$n=" : " count=");
+    StrBuf_AppendU64(&notice, content.Text.Length);
+    StrBuf_AppendCStr(&notice, powerShell
+        ? ";[Console]::OpenStandardOutput().Write($r.ReadBytes($n),0,$n)}finally{$r.Dispose()}]"
+        : " 2>/dev/null]");
     content = Content_Text(StrBuf_View(&notice));
   }
   StripMismatchedSignatures(Array_Last(&outputs)->MessageIndex, messages);
