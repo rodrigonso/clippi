@@ -500,9 +500,11 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   CHECK(!update.HasContext);
   Array_Push(&history, Message_User(arena, SVL("follow up")));
   Array<Message> next = request();
-  CHECK(next.Count == history.Count && StrView_Eq(next.Data[2].Content.Data[0].Text, notice));
-  CHECK(StrView_EqCStr(next.Data[next.Count - 2].Content.Data[0].Text, "resumed"));
-  CHECK(StrView_EqCStr(Array_Last(&next)->Content.Data[0].Text, "follow up"));
+  CHECK(next.Count == history.Count);
+  CHECK(next.Count > 2 && StrView_Eq(next.Data[2].Content.Data[0].Text, notice));
+  CHECK(next.Count >= 2 && StrView_EqCStr(next.Data[next.Count - 2].Content.Data[0].Text, "resumed"));
+  const Message* followUp = Array_Last(&next);
+  CHECK(followUp && StrView_EqCStr(followUp->Content.Data[0].Text, "follow up"));
   CHECK(StrView_Eq(history.Data[2].Content.Data[0].Text, old));
 
   batch = history.Count;
