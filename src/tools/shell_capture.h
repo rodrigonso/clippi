@@ -32,3 +32,5 @@ bool ShellCapture_Finish(ShellCapture* capture);
 u64 ShellCapture_LineCount(const ShellCapture* capture);
 StrView ShellCapture_Tail(Arena* scratch, const ShellCapture* capture,
                          bool* byBytes = nullptr);
+StrView ShellCapture_SaveOutput(Arena* arena, StrView directory, const StrView* chunks,
+                                u32 count);

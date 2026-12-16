@@ -69,6 +69,11 @@ act immediately.
 - `/skill:<name>`, `/<template>`
 - `/trust`, `/reload`, `/debug [on|off]`, `/theme [auto|dark|light]`, `/clear`, `/exit`
 
+After `/model` changes the model or provider, Clippi keeps recent shell output
+and moves older large results into [one indexed local file](FREEHAND.md#switching-models-or-providers).
+The transcript stays intact. Under `--no-session`, Clippi removes these files
+when the session closes.
+
 ## JSON mode
 
 `--mode json` (with `-p`) writes one flushed JSON object per line to stdout and
