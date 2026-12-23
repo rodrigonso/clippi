@@ -27,8 +27,8 @@ tests/      offline-by-default test runner (tests/suites.txt)
 - **No C++ standard library, exceptions, or RTTI.** All allocations come from
   bump `Arena`s; `FFI(cond)` traps invariant violations. CLI links static
   libcurl (Schannel on Windows, SecureTransport on macOS, OpenSSL on Linux).
-- **Freehand harness:** exposes `shell`, `persistent_shell`, and `ask_user`.
-  `FreehandContextExtension` appends a `[meter]` footer to each turn and
+- **Agent harness:** exposes `shell`, `persistent_shell`, and `ask_user`.
+  `WorkingContextExtension` appends a `[meter]` footer to each turn and
   materializes `<session-id>/context.json` so the model can prune turns or
   attach images without breaking prompt caching when untouched.
 - **Sessions & hooks:** v2 append-only JSONL tree (`--no-session` uses the same

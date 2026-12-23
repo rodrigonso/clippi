@@ -70,7 +70,7 @@ act immediately.
 - `/trust`, `/reload`, `/debug [on|off]`, `/theme [auto|dark|light]`, `/clear`, `/exit`
 
 When you switch models or providers, Clippi keeps recent shell output inline
-and replaces older large results with [retrieval commands](FREEHAND.md#switching-models-or-providers).
+and replaces older large results with [retrieval commands](HARNESS.md#switching-models-or-providers).
 Use `/handoff off` to opt out, `/handoff on` to opt back in, or `/handoff` to
 toggle. Clippi remembers your choice across sessions.
 

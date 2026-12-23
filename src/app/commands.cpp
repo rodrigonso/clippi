@@ -1,11 +1,11 @@
 #include "app/commands.h"
 
 #include "app/auth_flow.h"
-#include "app/freehand_context.h"
 #include "app/permission_reviewer.h"
 #include "app/session_switch.h"
 #include "app/settings.h"
 #include "app/tui_bridge.h"
+#include "app/working_context.h"
 #include "base/file_io.h"
 #include "base/sysinfo.h"
 #include "session/entry.h"
@@ -644,7 +644,7 @@ static AppCommandHandlerResult HandleReloadCommand(void* user, const AppCommandU
   options.SettingsPromptTemplatePathCount = settings.PromptTemplates.Count;
   options.MemoryStore = settings.Memory ? project->MemoryStore : StrView{};
   options.NoVision = !Model_SupportsVision(&harness->Config.ModelInfo);
-  if (session->FreehandContext) options.ContextPath = session->FreehandContext->ContextPath;
+  if (session->WorkingContext) options.ContextPath = session->WorkingContext->ContextPath;
   StrBuf error = StrBuf_Make(&scratch, 160);
   PromptContext previous = *session->Prompt;
   if (!PromptContext_Build(&options, session->Prompt, &error)) {

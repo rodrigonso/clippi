@@ -7,7 +7,7 @@
 #include "agent/harness.h"
 #include "tools/tools.h"
 
-struct FreehandContextExtension;
+struct WorkingContextExtension;
 struct MemoryExtension;
 
 struct AppSession {
@@ -19,7 +19,7 @@ struct AppSession {
   const ProviderEntry* ProviderInfo;
   ModelRequestProfile PreferredProfile;
   AppExtensions Extensions;
-  FreehandContextExtension* FreehandContext;
+  WorkingContextExtension* WorkingContext;
   MemoryExtension* Memory;
   ShellToolContext Shell;
   StrView WritableRoots[2];

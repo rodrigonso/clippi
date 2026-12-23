@@ -5,7 +5,7 @@
 #include <string.h>
 
 #include "app/cli.h"
-#include "app/freehand_context.h"
+#include "app/working_context.h"
 #include "base/arena.h"
 #include "base/file_io.h"
 #include "crypto/random.h"
@@ -226,15 +226,15 @@ void TestIncrementalMultiTurnAndMetrics(Arena* arena) {
   app.Shutdown(app.User);
 }
 
-void TestFreehandMeterOrderAndCliFlag(Arena* arena) {
+void TestMeterOrderAndCliFlag(Arena* arena) {
   StrView dir = MakeTempDir(arena, "atif_meter");
   StrView outPath = JoinPath(arena, dir, "trajectory.json");
 
   AppExtensions extensions = {};
-  FreehandContextExtension fh = {};
-  FreehandContext_Init(&fh);
-  AppExtension fhExt = FreehandContext_Make(&fh);
-  CHECK(AppExtensions_Add(&extensions, &fhExt));
+  WorkingContextExtension context = {};
+  WorkingContext_Init(&context);
+  AppExtension contextExt = WorkingContext_Make(&context);
+  CHECK(AppExtensions_Add(&extensions, &contextExt));
 
   AtifExtension atif = {};
   AtifExtension_Init(&atif, outPath, SVL("0.7.0"), SVL("m1"));
@@ -298,6 +298,6 @@ void TestFreehandMeterOrderAndCliFlag(Arena* arena) {
 void TestAtif() {
   Arena arena = ArenaCreate((usize)32 << 20);
   TestIncrementalMultiTurnAndMetrics(&arena);
-  TestFreehandMeterOrderAndCliFlag(&arena);
+  TestMeterOrderAndCliFlag(&arena);
   ArenaRelease(&arena);
 }

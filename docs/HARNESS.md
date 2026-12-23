@@ -20,7 +20,7 @@ Windows support.
 | Minimal, non-prescriptive prompt | Short `prompts/system.md` (~10 lines) describing only available tools and mechanics; no rigid step-by-step workflow. |
 | Shell as the primary actuator | `shell` (Git Bash on Windows with PowerShell fallback, `/bin/bash -lc` on macOS/Linux) with model-controlled `timeout_ms` (default 120,000 ms, up to 3,600,000 ms; `0` disables timeout) and non-blocking return when detached daemons inherit stdio. Large output keeps the tail (2,000 lines / 50 KiB) and spills the full log to `<session>/shell-<hex>.log`. |
 | Long-lived / overlapped shell work | `persistent_shell` manages up to 8 piped cross-turn sessions (`start`, `write`, `read`, `wait_any`, `kill`, `list`) with a 256 KiB ring buffer per session, `until` substring wake triggers, and multi-session multiplexing. |
-| Model-editable working context | `FreehandContextExtension` (`src/app/freehand_context.{h,cpp}`) materializes `<session>/context.json` (or `/tmp/clippi-context-<hex>.json` under `--no-session`) with read-only per-message `idx`, `tokens`, `prefix_tokens`, and `cached` metadata plus `[context.json applied: ...]` prefix-preservation feedback on edit. Switching models or providers can replace older shell outputs with local file references. |
+| Model-editable working context | `WorkingContextExtension` (`src/app/working_context.{h,cpp}`) materializes `<session>/context.json` (or `/tmp/clippi-context-<hex>.json` under `--no-session`) with read-only per-message `idx`, `tokens`, `prefix_tokens`, and `cached` metadata plus `[context.json applied: ...]` prefix-preservation feedback on edit. Switching models or providers can replace older shell outputs with local file references. |
 | Live usage meter | A one-line `[meter]` footer appended to the last tool result of each turn reporting turn number, context fill (`tokens/window (%)`), per-turn cache hit rate, cumulative tokens/cache/output, and elapsed time. |
 
 ## Switching models or providers
@@ -44,7 +44,7 @@ when the session closes.
 
 ## What we learned in practice
 
-Building and benchmarking a Freehand harness surfaced a few engineering details
+Building and benchmarking this harness surfaced a few engineering details
 that matter a lot for real-world reliability and cost:
 
 1. **Preserve prompt caching when `context.json` is untouched.**
@@ -90,8 +90,8 @@ that matter a lot for real-world reliability and cost:
 
 Measured locally on Windows x86_64 by running the exact same non-interactive
 repo-inspection prompt (*"List the subdirectories under `src/` and read
-`src/app/freehand_context.h`. In 2 sentences, summarize the layout and what
-`FreehandContextExtension` tracks."*) inside a Win32 Job Object. Main-process
+`src/app/working_context.h`. In 2 sentences, summarize the layout and what
+`WorkingContextExtension` tracks."*) inside a Win32 Job Object. Main-process
 peaks come from `GetProcessMemoryInfo` (`PeakWorkingSetSize` and
 `PeakPagefileUsage`), tree private commit comes from `PeakJobMemoryUsed`, and
 tree RSS is sampled across all job PIDs every 25 ms:

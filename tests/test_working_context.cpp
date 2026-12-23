@@ -1,4 +1,4 @@
-#include "app/freehand_context.h"
+#include "app/working_context.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,9 +80,9 @@ void WriteText(Arena* arena, StrView path, StrView text) {
 }
 
 void TestMeterAndBatchFooter(Arena* arena) {
-  FreehandContextExtension ext = {};
-  FreehandContext_Init(&ext);
-  AppExtension app = FreehandContext_Make(&ext);
+  WorkingContextExtension ext = {};
+  WorkingContext_Init(&ext);
+  AppExtension app = WorkingContext_Make(&ext);
 
   ext.StartedMs = 1000;
   ext.TurnIndex = 7;
@@ -94,7 +94,7 @@ void TestMeterAndBatchFooter(Arena* arena) {
   ext.TotalCacheRead = 89000;
   ext.TotalOutput = 14000;
 
-  StrView meter = FreehandContext_FormatMeter(arena, &ext, 1000 + 134000);
+  StrView meter = WorkingContext_FormatMeter(arena, &ext, 1000 + 134000);
   CHECK(StrView_EqCStr(
       meter,
       "[meter] turn 7 | context 42k/200k (21%) | cache 94% | total in 118k (cached 89k) out 14k | 2m14s"));
@@ -125,13 +125,13 @@ void TestMeterAndBatchFooter(Arena* arena) {
 }
 
 void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
-  StrView dir = MakeTempDir(arena, "freehand_ctx");
+  StrView dir = MakeTempDir(arena, "working_ctx");
   StrView artifacts = JoinPath(arena, dir, "session_art");
   CHECK(Fs_MkdirP(arena, artifacts));
 
-  FreehandContextExtension ext = {};
-  FreehandContext_Init(&ext);
-  AppExtension app = FreehandContext_Make(&ext);
+  WorkingContextExtension ext = {};
+  WorkingContext_Init(&ext);
+  AppExtension app = WorkingContext_Make(&ext);
 
   AppSessionContext session = {};
   session.ArtifactDirectory = artifacts;
@@ -393,12 +393,12 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   config.ToolCount = 1;
   config.ModelInfo.Provider = SVL("a");
   config.ModelInfo.Id = SVL("model");
-  FreehandContextExtension ext = {};
+  WorkingContextExtension ext = {};
   bool enabled = true;
-  FreehandContext_Init(&ext, &config, &enabled);
-  AppExtension app = FreehandContext_Make(&ext);
+  WorkingContext_Init(&ext, &config, &enabled);
+  AppExtension app = WorkingContext_Make(&ext);
   AppSessionContext session = {};
-  session.ArtifactDirectory = MakeTempDir(arena, "freehand switch's $id \xe2\x80\x99");
+  session.ArtifactDirectory = MakeTempDir(arena, "context switch's $id \xe2\x80\x99");
   app.SessionChanged(app.User, &session);
 
   constexpr u32 resultBytes = 15979;
@@ -539,13 +539,13 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
 }
 
 void TestValidationRollback(Arena* arena) {
-  StrView dir = MakeTempDir(arena, "freehand_invalid");
+  StrView dir = MakeTempDir(arena, "working_invalid");
   StrView artifacts = JoinPath(arena, dir, "art");
   CHECK(Fs_MkdirP(arena, artifacts));
 
-  FreehandContextExtension ext = {};
-  FreehandContext_Init(&ext);
-  AppExtension app = FreehandContext_Make(&ext);
+  WorkingContextExtension ext = {};
+  WorkingContext_Init(&ext);
+  AppExtension app = WorkingContext_Make(&ext);
 
   AppSessionContext session = {};
   session.ArtifactDirectory = artifacts;
@@ -621,7 +621,7 @@ void TestValidationRollback(Arena* arena) {
 }
 
 void TestLargeMultiImagePayload(Arena* arena) {
-  StrView dir = MakeTempDir(arena, "freehand_bigimg");
+  StrView dir = MakeTempDir(arena, "working_bigimg");
   StrView artifacts = JoinPath(arena, dir, "art");
   CHECK(Fs_MkdirP(arena, artifacts));
 
@@ -640,9 +640,9 @@ void TestLargeMultiImagePayload(Arena* arena) {
           FileIoResult::Success);
   }
 
-  FreehandContextExtension ext = {};
-  FreehandContext_Init(&ext);
-  AppExtension app = FreehandContext_Make(&ext);
+  WorkingContextExtension ext = {};
+  WorkingContext_Init(&ext);
+  AppExtension app = WorkingContext_Make(&ext);
 
   AppSessionContext session = {};
   session.ArtifactDirectory = artifacts;
@@ -748,13 +748,13 @@ void TestLargeMultiImagePayload(Arena* arena) {
 }
 
 void TestPrefixEditStripsCompletedSignatures(Arena* arena) {
-  StrView dir = MakeTempDir(arena, "freehand_sigprefix");
+  StrView dir = MakeTempDir(arena, "working_sigprefix");
   StrView artifacts = JoinPath(arena, dir, "art");
   CHECK(Fs_MkdirP(arena, artifacts));
 
-  FreehandContextExtension ext = {};
-  FreehandContext_Init(&ext);
-  AppExtension app = FreehandContext_Make(&ext);
+  WorkingContextExtension ext = {};
+  WorkingContext_Init(&ext);
+  AppExtension app = WorkingContext_Make(&ext);
 
   AppSessionContext session = {};
   session.ArtifactDirectory = artifacts;
@@ -854,7 +854,7 @@ void TestPrefixEditStripsCompletedSignatures(Arena* arena) {
 
 }
 
-void TestFreehandContext() {
+void TestWorkingContext() {
   Arena arena = ArenaCreate((usize)128 << 20);
   TestMeterAndBatchFooter(&arena);
   TestSnapshotNoOpEditAndPersistence(&arena);

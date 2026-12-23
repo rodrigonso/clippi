@@ -108,7 +108,7 @@ Compressed `v0.5.0` release archives: **689 KB** (macOS arm64), **829 KB**
 (Windows x86_64), **892 KB** (Linux x86_64). Verify peak RSS on any run with
 `CLIPPI_PRINT_MEM=1`.
 
-See [Harness Design & Benchmarks](docs/FREEHAND.md) for architecture notes and
+See [Harness Design & Benchmarks](docs/HARNESS.md) for architecture notes and
 full benchmark breakdowns.
 
 ## Install
@@ -153,7 +153,7 @@ bash tools/build.sh --test   # macOS / Linux
 
 ## Docs
 
-- [Harness Design & Benchmarks](docs/FREEHAND.md): architecture primitives, Freehand inspiration, Terminal-Bench 2.0 & 2.1 results
+- [Harness Design & Benchmarks](docs/HARNESS.md): architecture primitives, design inspiration, Terminal-Bench 2.0 & 2.1 results
 - [Usage](docs/USAGE.md): CLI flags, tools, TUI shortcuts, slash commands, JSON mode
 - [Configuration](docs/CONFIGURATION.md): settings, providers, permissions, hooks, memory, skills
 - [Architecture & Core SDK](docs/ARCHITECTURE.md): layout, design, embedding `clippi_core`

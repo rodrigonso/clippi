@@ -5,7 +5,7 @@
 
 struct AgentHarnessConfig;
 
-struct FreehandSigEntry {
+struct ContextSigEntry {
   StrView Id;
   StrView Provider;
   StrView Model;
@@ -14,7 +14,7 @@ struct FreehandSigEntry {
   Array<Content> OriginalContent;
 };
 
-struct FreehandContextExtension {
+struct WorkingContextExtension {
   Arena SessionMem;
   Arena OverrideMem;
   Arena SentMem;
@@ -37,7 +37,7 @@ struct FreehandContextExtension {
 
   Array<Message> LastSentMessages;
 
-  Array<FreehandSigEntry> Signatures;
+  Array<ContextSigEntry> Signatures;
   u32 NextSigId;
 
   u32 TurnIndex;
@@ -55,12 +55,12 @@ struct FreehandContextExtension {
   bool VisionUnsupported;
 };
 
-void FreehandContext_Init(FreehandContextExtension* state,
-                          const AgentHarnessConfig* config = nullptr,
-                          const bool* handoffEnabled = nullptr);
+void WorkingContext_Init(WorkingContextExtension* state,
+                         const AgentHarnessConfig* config = nullptr,
+                         const bool* handoffEnabled = nullptr);
 
-AppExtension FreehandContext_Make(FreehandContextExtension* state);
+AppExtension WorkingContext_Make(WorkingContextExtension* state);
 
-StrView FreehandContext_FormatMeter(Arena* arena,
-                                    const FreehandContextExtension* state,
-                                    u64 nowMs);
+StrView WorkingContext_FormatMeter(Arena* arena,
+                                   const WorkingContextExtension* state,
+                                   u64 nowMs);

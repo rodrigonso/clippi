@@ -1,10 +1,10 @@
 #include "app/session.h"
 
 #include "app/atif.h"
-#include "app/freehand_context.h"
 #include "app/hook_extension.h"
 #include "app/memory.h"
 #include "app/permission_reviewer.h"
+#include "app/working_context.h"
 #include "base/sysinfo.h"
 #include "tools/fs.h"
 
@@ -62,7 +62,7 @@ bool AppSession_RebuildPrompt(AppSession* session, StrBuf* error) {
   options.MemoryStore =
       session->Memory && session->Memory->Enabled ? session->Memory->Store : StrView{};
   options.NoVision = !Model_SupportsVision(&session->Harness->Config.ModelInfo);
-  if (session->FreehandContext) options.ContextPath = session->FreehandContext->ContextPath;
+  if (session->WorkingContext) options.ContextPath = session->WorkingContext->ContextPath;
   PromptContext previous = *session->Prompt;
   if (!PromptContext_Build(&options, session->Prompt, error)) {
     *session->Prompt = previous;
@@ -87,9 +87,9 @@ static bool AttachExtensions(AppSession* session, const Application* app) {
                          app->Settings.Memory);
     if (!Register(session, MemoryExtension_Make(session->Memory))) return false;
   }
-  session->FreehandContext = ArenaPushStruct(mem, FreehandContextExtension);
-  FreehandContext_Init(session->FreehandContext, &harness->Config, &app->Settings.ModelHandoff);
-  if (!Register(session, FreehandContext_Make(session->FreehandContext))) return false;
+  session->WorkingContext = ArenaPushStruct(mem, WorkingContextExtension);
+  WorkingContext_Init(session->WorkingContext, &harness->Config, &app->Settings.ModelHandoff);
+  if (!Register(session, WorkingContext_Make(session->WorkingContext))) return false;
   if (app->HookPath.Length) {
     HookExtension* hooks = ArenaPushStruct(mem, HookExtension);
     HookExtension_Init(hooks, mem, app->HookPath, app->JsonlSessions != nullptr, harness);

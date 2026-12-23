@@ -202,7 +202,6 @@ if(CLIPPI_BUILD_CLI)
     src/app/dream.cpp
     src/app/event_pump.cpp
     src/app/extensions.cpp
-    src/app/freehand_context.cpp
     src/app/frontmatter.cpp
     src/app/hook_config.cpp
     src/app/hook_extension.cpp
@@ -219,6 +218,7 @@ if(CLIPPI_BUILD_CLI)
     src/app/repl.cpp
     src/app/run.cpp
     src/app/session.cpp
+    src/app/working_context.cpp
     src/app/workspace.cpp
     src/app/session_switch.cpp
     src/app/settings.cpp

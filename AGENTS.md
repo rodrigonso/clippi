@@ -1,6 +1,6 @@
 # Clippi agent rules
 
-A lightweight, native C++23 Freehand coding agent harness for Windows, macOS,
+A lightweight, native C++23 coding agent harness for Windows, macOS,
 and Linux with no JavaScript runtime. Footprint and high model agency are the
 point: prefer the change that allocates less, copies less, and avoids
 unnecessary harness scaffolding.
@@ -39,7 +39,7 @@ Targets and sources are defined in the root `CMakeLists.txt`; pinned CLI
 dependency policy lives in `cmake/curl.cmake`. HTTPS uses native Schannel on
 Windows, SecureTransport on macOS, and system OpenSSL on Linux. Suites are registered in `tests/suites.txt`
 (`session`, `harness`, `tools`, `infra`, `prompt_context`,
-`freehand_context`, `memory`, ...). Run the narrowest suite that covers your
+`working_context`, `memory`, ...). Run the narrowest suite that covers your
 change; use `.\tools\build.ps1 -Test` before declaring a change finished.
 Network-tagged suites only run with `--all` and are not part of a normal pass.
 
@@ -79,7 +79,7 @@ session switch.
   signature, no section banners, no `// namespace` closers, no trailing labels.
   Tests carry intent in names and checks, not comments.
 
-## Freehand harness design
+## Harness design
 
 Prompt prose lives in `prompts/*.md`, embedded at build time as
 `PROMPT_<STEM>` (`prompts/prompt_text.h`); code fills in `{{placeholders}}`.
@@ -88,7 +88,7 @@ The agent exposes `shell` (Git Bash on Windows with PowerShell fallback and
 (piped cross-turn sessions), and `ask_user`, keeping the system prompt short and
 unconstrained.
 
-`FreehandContextExtension` (`src/app/freehand_context.{h,cpp}`) appends a
+`WorkingContextExtension` (`src/app/working_context.{h,cpp}`) appends a
 per-turn `[meter]` usage footer to the last tool result of each turn and
 materializes an editable `<session-id>/context.json` file that the agent can
 inspect, prune, or attach native images to via `shell` without breaking prompt

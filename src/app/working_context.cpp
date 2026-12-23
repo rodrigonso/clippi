@@ -1,4 +1,4 @@
-#include "app/freehand_context.h"
+#include "app/working_context.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -138,10 +138,10 @@ void WriteContentArray(Arena* scratch, StrBuf* out, const Array<Content>& conten
   StrBuf_AppendChar(out, ']');
 }
 
-StrView RegisterOrFindSignature(FreehandContextExtension* state, const Message* message,
+StrView RegisterOrFindSignature(WorkingContextExtension* state, const Message* message,
                                 StrView fingerprint) {
   for (u32 i = 0; i < state->Signatures.Count; i++) {
-    const FreehandSigEntry& entry = state->Signatures.Data[i];
+    const ContextSigEntry& entry = state->Signatures.Data[i];
     if (entry.Wire == message->Wire &&
         StrView_Eq(entry.Provider, message->Provider) &&
         StrView_Eq(entry.Model, message->Model) &&
@@ -166,7 +166,7 @@ StrView RegisterOrFindSignature(FreehandContextExtension* state, const Message* 
   int len = snprintf(idBuf, sizeof(idBuf), "s%u", state->NextSigId);
   StrView id = StrView_Dup(&state->SessionMem, StrView{idBuf, (u32)(len > 0 ? len : 0)});
 
-  FreehandSigEntry entry = {};
+  ContextSigEntry entry = {};
   entry.Id = id;
   entry.Provider = StrView_Dup(&state->SessionMem, message->Provider);
   entry.Model = StrView_Dup(&state->SessionMem, message->Model);
@@ -177,7 +177,7 @@ StrView RegisterOrFindSignature(FreehandContextExtension* state, const Message* 
   return id;
 }
 
-const FreehandSigEntry* FindSignature(const FreehandContextExtension* state,
+const ContextSigEntry* FindSignature(const WorkingContextExtension* state,
                                       StrView id) {
   for (u32 i = 0; i < state->Signatures.Count; i++) {
     if (StrView_Eq(state->Signatures.Data[i].Id, id))
@@ -273,7 +273,7 @@ u32 EstimateSerializedBytes(const Message* messages, u32 count) {
                                              : (u32)total;
 }
 
-StrView SerializeMessages(FreehandContextExtension* state, Arena* outArena,
+StrView SerializeMessages(WorkingContextExtension* state, Arena* outArena,
                           const Message* messages, u32 count,
                           u32 warmPrefixCount) {
   Arena scratch = ArenaCreate((usize)16 << 20);
@@ -334,7 +334,7 @@ StrView SerializeMessages(FreehandContextExtension* state, Arena* outArena,
   return StrBuf_View(&out);
 }
 
-bool WriteSnapshot(FreehandContextExtension* state, const Message* messages,
+bool WriteSnapshot(WorkingContextExtension* state, const Message* messages,
                    u32 count, u32 warmPrefixCount) {
   if (!state->ContextPath.Length) return false;
   Arena scratch = ArenaCreate(CONTEXT_ARENA_RESERVE);
@@ -351,7 +351,7 @@ bool WriteSnapshot(FreehandContextExtension* state, const Message* messages,
   return ok;
 }
 
-void ClearOverride(FreehandContextExtension* state) {
+void ClearOverride(WorkingContextExtension* state) {
   state->HasOverride = false;
   state->RunHasActiveContext = false;
   state->OverrideDurableCount = 0;
@@ -368,7 +368,7 @@ Array<Message> StoreMessages(Arena* arena, const Array<Message>& messages) {
   return stored;
 }
 
-void StoreOverride(FreehandContextExtension* state, const Array<Message>& messages,
+void StoreOverride(WorkingContextExtension* state, const Array<Message>& messages,
                    u32 durableCount) {
   state->ActiveOverride = StoreMessages(&state->OverrideMem, messages);
   state->HasOverride = true;
@@ -482,7 +482,7 @@ struct PendingCall {
   StrView Name;
 };
 
-bool ParseAndValidateContext(const FreehandContextExtension* state,
+bool ParseAndValidateContext(const WorkingContextExtension* state,
                              Arena* outArena, StrView jsonText,
                              const Array<Message>* turnToolResults,
                              Array<Message>* outMessages, StrBuf* error) {
@@ -569,7 +569,7 @@ bool ParseAndValidateContext(const FreehandContextExtension* state,
 
       StrView sig = Json_GetStr(elem, "sig");
       if (sig.Length) {
-        const FreehandSigEntry* entry = FindSignature(state, sig);
+        const ContextSigEntry* entry = FindSignature(state, sig);
         if (entry) {
           StrBuf fp = StrBuf_Make(&scratch, 512);
           WriteContentArray(&scratch, &fp, msg.Content);
@@ -704,7 +704,7 @@ StrView MakeTempContextPath(Arena* arena) {
   return StrBuf_View(&path);
 }
 
-void CleanupTempFiles(FreehandContextExtension* state) {
+void CleanupTempFiles(WorkingContextExtension* state) {
   if (state->OwnedTempPath && state->ContextPath.Length) {
     Arena scratch = ArenaCreate((usize)1 << 16);
     File_Remove(&scratch, state->ContextPath);
@@ -721,7 +721,7 @@ bool IsShell(StrView name) {
   return StrView_EqCStr(name, "shell") || StrView_EqCStr(name, "persistent_shell");
 }
 
-bool ShouldHandoff(const FreehandContextExtension* state, const Array<Message>& messages) {
+bool ShouldHandoff(const WorkingContextExtension* state, const Array<Message>& messages) {
   if (!state->HandoffModel || !state->ContextPath.Length) return false;
   if (state->HandoffEnabled && !*state->HandoffEnabled) return false;
   const Model& model = *state->HandoffModel;
@@ -801,7 +801,7 @@ StrView RetrievalPrefix(Arena* arena, StrView path, bool powerShell) {
   return StrBuf_View(&prefix);
 }
 
-bool MaskOldOutputs(FreehandContextExtension* state, Arena* arena,
+bool MaskOldOutputs(WorkingContextExtension* state, Arena* arena,
                     Array<Message>* messages) {
   Array<Observation> outputs = {nullptr, 0, 0, arena};
   bool powerShell = Exec_UsesPowerShell();
@@ -855,14 +855,14 @@ bool MaskOldOutputs(FreehandContextExtension* state, Arena* arena,
 }
 
 SessionResult HookBeforeRun(void* user, Arena*, Message*) {
-  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  WorkingContextExtension* state = (WorkingContextExtension*)user;
   state->RunHasActiveContext = false;
   return SessionResult_Ok();
 }
 
 SessionResult HookBeforeContext(void* user, Arena* arena, AgentTurnKind turn,
                                 DurableId, Array<Message>* ioMessages) {
-  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  WorkingContextExtension* state = (WorkingContextExtension*)user;
   if (turn != AgentTurnKind::Run || !ioMessages) return SessionResult_Ok();
 
   if (!state->RunHasActiveContext) {
@@ -888,7 +888,7 @@ SessionResult HookBeforeContext(void* user, Arena* arena, AgentTurnKind turn,
 SessionResult HookBeforeProvider(void* user, Arena*, AgentTurnKind turn,
                                  u32 attemptIndex,
                                  AgentHarnessProviderInput* io) {
-  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  WorkingContextExtension* state = (WorkingContextExtension*)user;
   if (turn != AgentTurnKind::Run || attemptIndex != 0 || !io)
     return SessionResult_Ok();
   u32 window = io->Options.Profile.ContextWindow ? io->Options.Profile.ContextWindow
@@ -910,7 +910,7 @@ Array<Message> WithTurn(Arena* arena, const Array<Message>& sent, const Message*
 
 SessionResult HookAfterProvider(void* user, Arena* arena, AgentTurnKind turn,
                                 u32, Message* ioAssistant) {
-  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  WorkingContextExtension* state = (WorkingContextExtension*)user;
   if (turn != AgentTurnKind::Run || !ioAssistant) return SessionResult_Ok();
 
   state->TurnIndex++;
@@ -959,11 +959,11 @@ void AppendFooter(Arena* arena, ContentArray* content, StrView footer) {
 
 void HookAfterTool(void* user, Arena* arena, StrView, StrView, const ToolArgs*,
                    ToolOutcome* io) {
-  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  WorkingContextExtension* state = (WorkingContextExtension*)user;
   if (!io) return;
   state->TurnToolsCompleted++;
   if (state->TurnToolsCompleted < state->TurnToolCallCount) return;
-  AppendFooter(arena, &io->Content, FreehandContext_FormatMeter(arena, state, NowMillis()));
+  AppendFooter(arena, &io->Content, WorkingContext_FormatMeter(arena, state, NowMillis()));
 }
 
 void AppendNoticeToMessages(Arena* arena, Array<Message>* messages,
@@ -978,7 +978,7 @@ void AppendNoticeToMessages(Arena* arena, Array<Message>* messages,
 SessionResult HookPrepareNextTurn(void* user, Arena* arena,
                                   const AgentTurnContext* context,
                                   AgentNextTurnUpdate* out) {
-  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  WorkingContextExtension* state = (WorkingContextExtension*)user;
   if (!context || !out || context->Turn != AgentTurnKind::Run)
     return SessionResult_Ok();
 
@@ -1073,14 +1073,14 @@ SessionResult HookPrepareNextTurn(void* user, Arena* arena,
 }
 
 SessionResult HookBeforeNavigation(void* user, Arena*, DurableId*) {
-  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  WorkingContextExtension* state = (WorkingContextExtension*)user;
   ClearOverride(state);
   state->HasLastWrittenHash = false;
   return SessionResult_Ok();
 }
 
 void ExtensionSessionChanged(void* user, const AppSessionContext* session) {
-  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  WorkingContextExtension* state = (WorkingContextExtension*)user;
   CleanupTempFiles(state);
   ClearOverride(state);
   ArenaReset(&state->SentMem);
@@ -1090,7 +1090,7 @@ void ExtensionSessionChanged(void* user, const AppSessionContext* session) {
 
   state->HasLastWrittenHash = false;
   state->LastSentMessages = {};
-  state->Signatures = Array<FreehandSigEntry>{nullptr, 0, 0, &state->SessionMem};
+  state->Signatures = Array<ContextSigEntry>{nullptr, 0, 0, &state->SessionMem};
   state->NextSigId = 0;
   state->TurnIndex = 0;
   state->ContextTokens = 0;
@@ -1116,7 +1116,7 @@ void ExtensionSessionChanged(void* user, const AppSessionContext* session) {
 }
 
 void ExtensionShutdown(void* user) {
-  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  WorkingContextExtension* state = (WorkingContextExtension*)user;
   CleanupTempFiles(state);
   ArenaRelease(&state->SentMem);
   ArenaRelease(&state->OverrideMem);
@@ -1125,8 +1125,8 @@ void ExtensionShutdown(void* user) {
 
 }
 
-void FreehandContext_Init(FreehandContextExtension* state, const AgentHarnessConfig* config,
-                          const bool* handoffEnabled) {
+void WorkingContext_Init(WorkingContextExtension* state, const AgentHarnessConfig* config,
+                         const bool* handoffEnabled) {
   *state = {};
   for (u32 i = 0; config && i < config->ToolCount; i++) {
     if (!IsShell(config->Tools[i].Name)) continue;
@@ -1135,11 +1135,11 @@ void FreehandContext_Init(FreehandContextExtension* state, const AgentHarnessCon
     break;
   }
   state->SessionMem = ArenaCreate((usize)64 << 20);
-  state->Signatures = Array<FreehandSigEntry>{nullptr, 0, 0, &state->SessionMem};
+  state->Signatures = Array<ContextSigEntry>{nullptr, 0, 0, &state->SessionMem};
   state->StartedMs = NowMillis();
 }
 
-AppExtension FreehandContext_Make(FreehandContextExtension* state) {
+AppExtension WorkingContext_Make(WorkingContextExtension* state) {
   AppExtension ext = {};
   ext.User = state;
   ext.Hooks.User = state;
@@ -1155,9 +1155,9 @@ AppExtension FreehandContext_Make(FreehandContextExtension* state) {
   return ext;
 }
 
-StrView FreehandContext_FormatMeter(Arena* arena,
-                                    const FreehandContextExtension* state,
-                                    u64 nowMs) {
+StrView WorkingContext_FormatMeter(Arena* arena,
+                                   const WorkingContextExtension* state,
+                                   u64 nowMs) {
   StrBuf out = StrBuf_Make(arena, 160);
   StrBuf_AppendCStr(&out, "[meter] turn ");
   StrBuf_AppendU64(&out, state->TurnIndex);

@@ -45,7 +45,7 @@ select from the live catalog (prompting to sign in if needed), and
 
 `modelHandoff` defaults to `true`. Set it to `false` in `~/.clippi/settings.json`
 and run `/reload`, or use `/handoff off` to save the change directly.
-Future model switches keep shell output inline. Existing [references](FREEHAND.md#switching-models-or-providers)
+Future model switches keep shell output inline. Existing [references](HARNESS.md#switching-models-or-providers)
 and manual context edits stay in place.
 
 ## Retries and turn limit

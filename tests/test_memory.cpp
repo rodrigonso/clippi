@@ -6,12 +6,12 @@
 #include "app/commands.h"
 #include "app/dream.h"
 #include "app/extensions.h"
-#include "app/freehand_context.h"
 #include "app/memory.h"
 #include "app/permission_reviewer.h"
 #include "app/prompt_context.h"
 #include "app/frontend.h"
 #include "app/wiki.h"
+#include "app/working_context.h"
 #include "base/config_file.h"
 #include "base/file_io.h"
 #include "base/process_file_lock.h"
@@ -605,7 +605,7 @@ void TestSessionSwitchRefreshesMemoryAfterDream(Arena* a, StrView root) {
   AgentHarness& harness = *rt.Session->Harness;
   harness.Config.ProviderImpl = ScriptProvider_Make(&firstThreadScript);
   harness.Config.ResolveAuth = nullptr;
-  StrView firstContextPath = Fs_ToPosix(a, rt.Session->FreehandContext->ContextPath);
+  StrView firstContextPath = Fs_ToPosix(a, rt.Session->WorkingContext->ContextPath);
   CHECK_ALL(firstContextPath.Length > 0,
             rt.Session->Prompt->MemoryPageCount == 0,
             rt.Session->PromptOptions.ContextPath.Length == 0,
@@ -650,7 +650,7 @@ void TestSessionSwitchRefreshesMemoryAfterDream(Arena* a, StrView root) {
 
   AppCommandUx ux = {};
   CHECK(Frontend_ResetSession(&rt, &ux));
-  StrView secondContextPath = Fs_ToPosix(a, rt.Session->FreehandContext->ContextPath);
+  StrView secondContextPath = Fs_ToPosix(a, rt.Session->WorkingContext->ContextPath);
   PromptContext& prompt = *rt.Session->Prompt;
   AgentHarness& next = *rt.Session->Harness;
   CHECK_ALL(secondContextPath.Length > 0,
@@ -663,7 +663,7 @@ void TestSessionSwitchRefreshesMemoryAfterDream(Arena* a, StrView root) {
             !StrView_Contains(next.Config.SystemPrompt, StrView_DupCStr(a, firstContextPath)));
 
   PromptContextOptions restartedOptions = rt.Session->PromptOptions;
-  restartedOptions.ContextPath = rt.Session->FreehandContext->ContextPath;
+  restartedOptions.ContextPath = rt.Session->WorkingContext->ContextPath;
   PromptContext restarted = {};
   StrBuf restartedError = StrBuf_Make(a, 160);
   CHECK(PromptContext_Build(&restartedOptions, &restarted, &restartedError));
