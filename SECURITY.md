@@ -29,12 +29,12 @@ doing something it should have refused or asked about, for example:
 - a tool call that runs without approval in Ask mode, or that bypasses an
   external `PreToolUse` hook
 - an Auto-mode action admitted without review that should not have been, such
-  as a `write` or `edit` outside the workspace or under `.git`, `.clippi`, or
-  `.agents`
-- a `write` or `edit` that reaches a memory wiki's `journal.jsonl` or `.dream/`
+  as a shell command that writes outside the workspace or under `.git`,
+  `.clippi`, or `.agents`
+- a shell command that writes to a memory wiki's `journal.jsonl` or `.dream/`
 - project prompt files, skills, or templates loaded without project trust
 - credentials or API keys written to logs, the transcript, the clipboard, or
-  anywhere other than `~/.clippi/auth.json`
+  anywhere other than the OS keychain or its fallback, `~/.clippi/auth.json`
 - a release archive or install script that can be tampered with in a way its
   checksum verification does not catch
 

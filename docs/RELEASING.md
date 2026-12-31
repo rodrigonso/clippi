@@ -29,8 +29,9 @@ bash tools/build.sh --build-dir out/release --test --package
 `tar.gz` on macOS/Linux) + `.sha256` bundling `LICENSE`, `THIRD_PARTY_NOTICES.md`,
 `licenses/curl/COPYING`, and `share/clippi/DISTRIBUTION.txt`.
 
-Native CI (`.github/workflows/native.yml`) builds, tests, packages, and smoke-tests
-archives outside the checkout. Tag pushes (`vX.Y.Z` matching `VERSION`) create
+Native CI (`.github/workflows/native.yml`) builds and tests. Outside pull
+requests it also packages archives and smoke-tests them outside the checkout.
+Tag pushes (`vX.Y.Z` matching `VERSION`) create
 or update a **draft release only** (non-prerelease) and generate GitHub SLSA
 build provenance attestations (`gh attestation verify <archive> -R rodrigonso/clippi`).
 

@@ -7,27 +7,25 @@
 
 <h1 align="center">Clippi</h1>
 
-<p align="center">A tiny, native C++23 coding agent for Windows, macOS, and Linux with a shell-first harness, OS sandboxing, and zero-runtime footprint.</p>
+<p align="center">A tiny, native C++23 coding agent for Windows, macOS, and Linux with a shell-first harness and OS sandboxing.</p>
 
-No C++ standard library, no JavaScript or Python runtime: a single native
-binary that peaks at **16.7 MB RSS** (**3.2 MB** private memory) during a live
-TLS + tool-calling session. Its minimal agent loop (a shell, editable working
-context, and a per-turn usage meter) draws on
+Clippi is a single native binary with no C++ standard library and no JavaScript
+or Python runtime. Its minimal agent loop (a shell, editable working context,
+and a per-turn usage meter) draws on
 [*Freehand*](https://arxiv.org/abs/2612.02442) and pairs it with native OS
-sandboxing, multiplexed persistent shells, four wire protocols, and first-class
-Windows, macOS, and Linux support.
+sandboxing, multiplexed persistent shells, and four wire protocols.
 
 > [!NOTE]
 > Public alpha: release builds are unsigned previews.
 
 ## Highlights
 
-- **Single native binary:** ~1.5 MB executable with no runtime or companion
-  daemons.
+- **Single native binary:** 1.6 MB on macOS, 1.8 MB on Windows, and 6.7 MB on
+  Linux, with no runtime or companion daemons.
 - **Minimal shell-first toolset:** `shell` (Git Bash on Windows with PowerShell
   fallback, `/bin/bash -lc` on macOS/Linux, model-controlled `timeout_ms` with a
-  120s default), `persistent_shell` (cross-turn piped sessions), and `ask_user`,
-  executed in parallel per turn.
+  120s default), `persistent_shell` (cross-turn piped sessions), and `ask_user`.
+  Calls in a turn run in parallel unless one of them is `ask_user`.
 - **Self-editable context & `[meter]`:** per-turn usage footer plus editable
   `context.json` so the model can prune history or attach images without
   breaking prompt caches when left untouched.
@@ -36,9 +34,9 @@ Windows, macOS, and Linux support.
   (`--permission-mode yolo` bypasses).
 - **Multi-provider, four wire protocols:** OpenAI, Anthropic, Gemini,
   OpenRouter, ChatGPT OAuth, Ollama, LM Studio, DeepSeek, DeepInfra, Groq, xAI,
-  Mistral, Together, Fireworks, Cerebras, Perplexity, `models.dev` catalog sync,
+  Mistral, Together, Fireworks, Cerebras, Perplexity,
   and custom endpoints, with OS keychain storage, secret scrubbing, and
-  cross-wire thinking replay.
+  thinking replay while the provider and model stay the same.
 - **TUI, headless JSON, sessions & SDK:** full-screen TUI, `--mode json` NDJSON
   stream, branchable JSONL sessions, `AGENTS.md`, skills, hooks, per-repo
   `/dream` memory, and a dependency-free `clippi_core` SDK.
@@ -92,21 +90,18 @@ both HF benchmarks (Terminal-Bench 2.1 + DeepSWE v1.1): **Clippi 76.4%** vs. HF
 leaders `grok-build` (72.0%), `openhands-sdk` (71.6%), and `deepseek-harness`
 (71.5%).
 
-### Live session footprint (Windows x86_64)
+### Release footprint
 
-Single non-interactive tool-calling session on the same repo-inspection prompt
-(Win32 `PeakWorkingSetSize` / `PeakPagefileUsage` and Job Object process-tree
-peaks):
+Measured from the published `v0.6.13` release archives (1 MB = 1,000,000 bytes):
 
-| CLI | Binary size | Main peak RSS | Main private | Tree peak RSS | Tree private | Max procs |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Clippi 0.5.0** | **1.56 MB** | **16.7 MB** | **3.2 MB** | **25.1 MB** | **5.8 MB** | **2** |
-| Codex CLI 0.173.0 | 377.14 MB | 133.9 MB | 68.9 MB | 421.0 MB | 380.4 MB | 16 |
-| GitHub Copilot CLI 1.0.122 | 200.06 MB | 272.5 MB | 221.0 MB | 279.9 MB | 263.5 MB | 5 |
+| Platform | Archive | Executable |
+| --- | ---: | ---: |
+| macOS arm64 | 0.77 MB | 1.59 MB |
+| Windows x86_64 | 0.95 MB | 1.82 MB |
+| Linux x86_64 | 2.91 MB | 6.73 MB |
 
-Compressed `v0.5.0` release archives: **689 KB** (macOS arm64), **829 KB**
-(Windows x86_64), **892 KB** (Linux x86_64). Verify peak RSS on any run with
-`CLIPPI_PRINT_MEM=1`.
+The Linux executable is larger because it statically links musl and OpenSSL.
+Set `CLIPPI_PRINT_MEM=1` to print peak RSS for any run.
 
 See [Harness Design & Benchmarks](docs/HARNESS.md) for architecture notes and
 full benchmark breakdowns.
@@ -125,8 +120,9 @@ irm https://raw.githubusercontent.com/rodrigonso/clippi/main/tools/install/insta
 curl -fsSL https://raw.githubusercontent.com/rodrigonso/clippi/main/tools/install/install.sh | sh
 ```
 
-Upgrade with `clippi upgrade`. Settings, credentials, and sessions live in
-`~/.clippi`.
+Upgrade with `clippi upgrade`. Settings and sessions live in `~/.clippi`.
+Credentials go to the OS keychain, or to `~/.clippi/auth.json` if they cannot be
+stored there.
 
 ## Quick start
 

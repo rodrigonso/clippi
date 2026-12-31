@@ -1,8 +1,7 @@
 # Harness Design & Benchmarks
 
 Clippi is a standalone, native C++23 coding agent for Windows, macOS, and Linux
-built around a zero-STL arena runtime (~1.56 MB on Windows, **16.7 MB peak RSS /
-3.2 MB private memory** per live session).
+built on arena allocation without the C++ standard library.
 
 Its minimal model-facing loop (**a shell, editable working context, and a usage
 meter**) draws on [*Freehand: The Bitter Lesson Comes to Agent
@@ -20,7 +19,7 @@ Windows support.
 | Minimal, non-prescriptive prompt | Short `prompts/system.md` (~10 lines) describing only available tools and mechanics; no rigid step-by-step workflow. |
 | Shell as the primary actuator | `shell` (Git Bash on Windows with PowerShell fallback, `/bin/bash -lc` on macOS/Linux) with model-controlled `timeout_ms` (default 120,000 ms, up to 3,600,000 ms; `0` disables timeout) and non-blocking return when detached daemons inherit stdio. Large output keeps the tail (2,000 lines / 50 KiB) and spills the full log to `<session>/shell-<hex>.log`. |
 | Long-lived / overlapped shell work | `persistent_shell` manages up to 8 piped cross-turn sessions (`start`, `write`, `read`, `wait_any`, `kill`, `list`) with a 256 KiB ring buffer per session, `until` substring wake triggers, and multi-session multiplexing. |
-| Model-editable working context | `WorkingContextExtension` (`src/app/working_context.{h,cpp}`) materializes `<session>/context.json` (or `/tmp/clippi-context-<hex>.json` under `--no-session`) with read-only per-message `idx`, `tokens`, `prefix_tokens`, and `cached` metadata plus `[context.json applied: ...]` prefix-preservation feedback on edit. Switching models or providers can replace older shell outputs with local file references. |
+| Model-editable working context | `WorkingContextExtension` (`src/app/working_context.{h,cpp}`) materializes `<session>/context.json` (or `clippi-context-<hex>.json` in the OS temp directory under `--no-session`) with read-only per-message `idx`, `tokens`, `prefix_tokens`, and `cached` metadata plus `[context.json applied: ...]` prefix-preservation feedback on edit. Switching models or providers can replace older shell outputs with local file references. |
 | Live usage meter | A one-line `[meter]` footer appended to the last tool result of each turn reporting turn number, context fill (`tokens/window (%)`), per-turn cache hit rate, cumulative tokens/cache/output, and elapsed time. |
 
 ## Switching models or providers
@@ -52,7 +51,7 @@ that matter a lot for real-world reliability and cost:
    `context.json`, the harness skips reloading and sends the exact in-memory
    turn history verbatim, preserving provider prefix caches (`88.1%` cache hit
    rate across the 89-task TB2 sweep). Encrypted reasoning blocks (`Content::Signature`)
-   are stored out-of-band behind stable `sig_<id>` placeholders so edits to
+   are stored out-of-band behind stable `"sig"` IDs (`s1`, `s2`, ...) so edits to
    other turns do not corrupt thinking replay.
 
 2. **Editable `context.json` gives vision for free.**
@@ -86,33 +85,23 @@ that matter a lot for real-world reliability and cost:
    Windows requires no per-tool policy duplication (`--permission-mode yolo`
    bypasses the sandbox for container benchmarks).
 
-## Live session footprint
+## Release footprint
 
-Measured locally on Windows x86_64 by running the exact same non-interactive
-repo-inspection prompt (*"List the subdirectories under `src/` and read
-`src/app/working_context.h`. In 2 sentences, summarize the layout and what
-`WorkingContextExtension` tracks."*) inside a Win32 Job Object. Main-process
-peaks come from `GetProcessMemoryInfo` (`PeakWorkingSetSize` and
-`PeakPagefileUsage`), tree private commit comes from `PeakJobMemoryUsed`, and
-tree RSS is sampled across all job PIDs every 25 ms:
+Measured from the published `v0.6.13` release archives, after checking each
+against its `.sha256` file:
 
-| CLI | Binary size | Main peak RSS | Main private | Tree peak RSS | Tree private | Max procs |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Clippi 0.5.0** | **1.56 MB** | **16.7 MB** | **3.2 MB** | **25.1 MB** | **5.8 MB** | **2** |
-| Codex CLI 0.173.0 | 377.14 MB | 133.9 MB | 68.9 MB | 421.0 MB | 380.4 MB | 16 |
-| GitHub Copilot CLI 1.0.122 | 200.06 MB | 272.5 MB | 221.0 MB | 279.9 MB | 263.5 MB | 5 |
+| Platform | Archive (bytes) | Executable (bytes) |
+| --- | ---: | ---: |
+| macOS arm64 | 765,512 | 1,585,416 |
+| Windows x86_64 | 954,443 | 1,823,744 |
+| Linux x86_64 | 2,906,572 | 6,730,912 |
 
-- **8–16× lower main-process RSS** and **45–65× lower process-tree private
-  memory** per active session than Codex CLI and GitHub Copilot CLI.
-- **Binary size** counts the main executable only (`clippi.exe` statically links
-  both the MSVC CRT and libcurl 8.11.1 with no companion binaries; Codex also
-  ships companion `codex-code-mode-host.exe` and `codex-exec-server.exe`).
-- **Release archives (`v0.5.0`):** `689 KB` (`Darwin-arm64.tar.gz`), `829 KB`
-  (`Windows-x86_64.zip`), `892 KB` (`Linux-x86_64.tar.gz`).
-- **CLI startup (`--help`, median of 10 warm runs):** Clippi `19.8 ms` (`7.6 MB`
-  RSS) vs. Codex `35.7 ms` (`15.5 MB`), Copilot `120.4 ms` (`62.7 MB`), Claude
-  Code `2.1.335` `122.2 ms` (`92.9 MB`; `402.47 MB` binary).
-- Verify Clippi's peak RSS on any run with `CLIPPI_PRINT_MEM=1`.
+- `clippi.exe` statically links the MSVC CRT and libcurl 8.11.1. The Linux
+  executable also statically links musl and OpenSSL, which makes it larger.
+- **Windows startup:** `clippi --help` takes about 5 ms (median of 10 warm runs)
+  and peaks at 4.2 MB RSS on a Ryzen 7 5800X3D. This does not cover a live
+  session.
+- Set `CLIPPI_PRINT_MEM=1` to print peak RSS for any run.
 
 ## Terminal-Bench 2.1 results
 

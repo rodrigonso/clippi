@@ -5,8 +5,8 @@
 ```sh
 clippi                                      # TUI (falls back to plain text off-TTY)
 clippi -p "summarize README.md"             # single prompt (-p @FILE or -p - for stdin)
-clippi --provider openai -m gpt-6.1-sol -p "explain main" # provider / model override
-clippi --effort high -p "refactor parser"   # reasoning effort (none|minimal|low|medium|high|xhigh|default)
+clippi --provider openai -m gpt-5.4 -p "explain main" # provider / model override
+clippi --effort high -p "refactor parser"   # reasoning effort (none|low|medium|high|xhigh|max|ultra; varies by model)
 clippi --permission-mode ask -p "review"    # ask | auto | yolo
 clippi --mode json -p "list TODOs"          # NDJSON events (requires -p)
 clippi --continue | --resume SESSION_ID     # resume latest or exact session
@@ -35,13 +35,16 @@ Built-in tools: `shell`, `persistent_shell`, and `ask_user`.
   macOS/Linux.
   Keeps the tail up to **2,000 lines / 50 KiB**; overflow spills to
   `shell-<hex>.log` in the session artifact directory (or OS temp under
-  `--no-session`). Optional `timeout_ms` per call (max 3,600,000 ms; no default timeout).
+  `--no-session`). Optional `timeout_ms` per call (default
+  120,000 ms, max 3,600,000 ms, `0` for no timeout).
 - **`persistent_shell`:** Manages up to 8 long-lived piped shell sessions
-  across turns (`start`, `write`, `read`, `kill`, `list`) with a 256 KiB
-  background output ring buffer per session. Sessions are automatically
-  terminated on session switch and exit.
-- **`ask_user`:** Free-form or multiple-choice user prompt (runs alone; errors
-  in non-interactive `-p` / `--mode json` runs).
+  across turns (`start`, `write`, `read`, `wait_any`, `kill`, `list`) with a
+  256 KiB background output ring buffer per session. `wait_any` watches several
+  sessions and returns when one exits or prints an `until` substring, or on any
+  unread output with `on_output: true`. Sessions are terminated on session
+  switch and exit.
+- **`ask_user`:** Free-form or multiple-choice user prompt. Other calls in the
+  same turn run one at a time. Not offered in `-p` runs.
 
 ## TUI shortcuts
 
@@ -59,8 +62,16 @@ Built-in tools: `shell`, `persistent_shell`, and `ask_user`.
 
 ## Slash commands
 
-Type `/` to search commands. While busy, only `/debug`, `/exit`, and `/clear`
-act immediately.
+Type `/` to search commands. While the agent is busy:
+
+- `/debug`, `/theme`, `/permissions` (except `model`), and bare `/memory` or
+  `/dream` run immediately.
+- `/clear` and `/exit` cancel the turn first.
+- `/name <title>`, `/reload`, `/handoff`, `/memory on|off|restore`, skills, and
+  templates wait for the turn to end.
+- Everything else is refused until the agent is idle.
+
+Commands:
 
 - `/auth`, `/model`, `/handoff [on|off]`, `/permissions [ask|auto|yolo|reset|model <id>]`
 - `/session`, `/name [title|--clear]`, `/sessions [all]`, `/resume [id]`
@@ -82,5 +93,5 @@ diagnostics to stderr:
 - Events: `agent_start`, `agent_end`, `turn_start`, `turn_end`, `text_delta`,
   `thinking_delta`, `tool_call_delta`, `tool_start`, `tool_update`, `tool_end`,
   `retry_start`, `retry_end`, `permission_review_start`,
-  `permission_review_end`, `queue_update`, `cancel_requested`, `record`, and
-  final `result` (`ok` matches exit code).
+  `permission_review_end`, `queue_update`, `cancel_requested`,
+  `events_dropped`, `record`, and final `result` (`ok` matches exit code).
