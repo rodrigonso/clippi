@@ -50,19 +50,7 @@ void EnsureLock() {
   }
 }
 
-const char* const kBuiltinScrubbedEnv[] = {
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_GENERATIVE_AI_API_KEY",
-    "GOOGLE_API_KEY",
-    "OPENROUTER_API_KEY",
-    "DEEPSEEK_API_KEY",
-    "XAI_API_KEY",
-    "GROQ_API_KEY",
-    "MISTRAL_API_KEY",
-    "CLIPPI_API_KEY",
-};
+constexpr const char* CLIPPI_KEY_ENV = "CLIPPI_API_KEY";
 
 const char* const kSecretPrefixes[] = {
     "sk-ant-",
@@ -122,12 +110,7 @@ void SecretRegistry_RegisterEnvName(StrView envName) {
 
 bool SecretRegistry_IsScrubbedEnvName(StrView envName) {
   if (!envName.Length) return false;
-  for (u32 i = 0;
-       i < (u32)(sizeof(kBuiltinScrubbedEnv) / sizeof(kBuiltinScrubbedEnv[0]));
-       i++) {
-    if (StrView_EqInsensitiveAscii(envName, SV(kBuiltinScrubbedEnv[i])))
-      return true;
-  }
+  if (StrView_EqInsensitiveAscii(envName, SV(CLIPPI_KEY_ENV))) return true;
   if (Atomic_LoadI32(&g_secretInit) != 2) return false;
   Mutex_Lock(&g_secretMutex);
   bool found = false;
@@ -144,12 +127,7 @@ bool SecretRegistry_IsScrubbedEnvName(StrView envName) {
 
 u32 SecretRegistry_CopyScrubbedEnvNames(Arena* arena, const char** out, u32 capacity) {
   u32 written = 0;
-  for (u32 i = 0;
-       i < (u32)(sizeof(kBuiltinScrubbedEnv) / sizeof(kBuiltinScrubbedEnv[0])) &&
-       written < capacity;
-       i++) {
-    out[written++] = kBuiltinScrubbedEnv[i];
-  }
+  if (written < capacity) out[written++] = CLIPPI_KEY_ENV;
   if (Atomic_LoadI32(&g_secretInit) != 2 || !arena) return written;
   Mutex_Lock(&g_secretMutex);
   for (u32 i = 0; i < g_envNameCount && written < capacity; i++) {

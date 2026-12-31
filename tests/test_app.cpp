@@ -1045,6 +1045,13 @@ void TestAppSelectionPrecedence() {
             StrView_EqCStr(splitModel.ProviderInfo->Id, "anthropic"),
             StrView_EqCStr(splitModel.ModelId, "claude-sonnet-4-5"));
 
+  CHECK(ConfigFile_WriteAtomic(&arena, SV(path), SVL("{\"provider\":\"deepinfra\",\"model\":\"configured\"}")));
+  AppSelection sharedId =
+      Application_LoadSelection(&arena, &catalog, SV(path), "zai-org/GLM-5.3");
+  CHECK_ALL(sharedId.ProviderInfo != nullptr,
+            StrView_EqCStr(sharedId.ProviderInfo->Id, "deepinfra"),
+            StrView_EqCStr(sharedId.ModelId, "zai-org/GLM-5.3"));
+
   AppSelection badProvider = Application_LoadSelection(
       &arena, &catalog, SV(path), nullptr, "no-such-provider", &unknownProvider);
   CHECK_ALL(unknownProvider, badProvider.ProviderInfo == nullptr);

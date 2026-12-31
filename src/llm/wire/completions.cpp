@@ -113,6 +113,7 @@ void WriteAssistantMessage(StrBuf* out, Arena* arena, const Model* model,
   bool replayable = Wire_SignaturesReplayable(message, model);
   StrBuf text = StrBuf_Make(arena, 256);
   StrBuf thinking = StrBuf_Make(arena, 128);
+  StrView thinkingKey = SVL("reasoning_content");
   bool hasToolCalls = false;
 
   for (u32 i = 0; i < message->Content.Count; i++) {
@@ -124,6 +125,7 @@ void WriteAssistantMessage(StrBuf* out, Arena* arena, const Model* model,
                compat->ReplayReasoningContent && c->Text.Length) {
       if (thinking.Length) StrBuf_AppendChar(&thinking, '\n');
       StrBuf_Append(&thinking, c->Text);
+      if (Eq(c->Signature, "reasoning")) thinkingKey = c->Signature;
     } else if (c->Kind == ContentKind::ToolCall) {
       hasToolCalls = true;
     }
@@ -136,7 +138,9 @@ void WriteAssistantMessage(StrBuf* out, Arena* arena, const Model* model,
     StrBuf_AppendCStr(out, hasToolCalls ? "null" : "\"\"");
 
   if (thinking.Length) {
-    StrBuf_AppendCStr(out, ",\"reasoning_content\":");
+    StrBuf_AppendChar(out, ',');
+    Json_WriteString(out, thinkingKey);
+    StrBuf_AppendChar(out, ':');
     Json_WriteString(out, StrBuf_View(&thinking));
   }
 
@@ -204,6 +208,7 @@ void ReadUsage(WireStreamBase* b, JsonValue* usage) {
   u32 cached =
       Wire_JsonU32(Json_Get(usage, "prompt_tokens_details"), "cached_tokens");
   if (!cached) cached = Wire_JsonU32(usage, "prompt_cache_hit_tokens");
+  if (!cached) cached = Wire_JsonU32(usage, "cached_tokens");
   b->Use.CacheRead = cached;
   b->Use.Input = prompt >= cached ? prompt - cached : prompt;
   b->Use.Output = completion;
@@ -241,9 +246,14 @@ void Completions_FeedEvent(void* rawState, StrView, StrView data) {
     JsonValue* delta = Json_Get(choice, "delta");
     if (Json_IsObject(delta)) {
       StrView reasoning = Json_GetStr(delta, "reasoning_content");
-      if (!reasoning.Length) reasoning = Json_GetStr(delta, "reasoning");
+      StrView replayKey = {};
+      if (!reasoning.Length) {
+        reasoning = Json_GetStr(delta, "reasoning");
+        // Replay must use the field the provider sent; the signature records it.
+        if (!state->Thinking.Open) replayKey = SVL("reasoning");
+      }
       if (reasoning.Length)
-        WireTextBlock_Append(b, &state->Thinking, true, reasoning);
+        WireTextBlock_Append(b, &state->Thinking, true, reasoning, replayKey);
 
       StrView text = Json_GetStr(delta, "content");
       if (text.Length) {

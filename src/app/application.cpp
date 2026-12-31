@@ -150,6 +150,9 @@ bool ResolvePromptAuth(AgentHarness* harness, volatile i32* abort) {
 
 void AppCatalog_Init(Catalog* catalog, Arena* arena, StrView dataRoot) {
   Catalog_Init(catalog, arena);
+  // Before the overlays: models.dev lists general variables such as GITHUB_TOKEN
+  // that child tools need.
+  Auth_RegisterCatalogEnvNames(catalog);
   if (dataRoot.Length) Catalog_LoadCachedOverlays(catalog, dataRoot);
 }
 
@@ -214,6 +217,12 @@ AppSelection Application_LoadSelection(Arena* arena, Catalog* catalog, StrView s
       StrView splitModel = {};
       if (Catalog_SplitModelRef(catalog, raw, &splitProv, &splitModel) && splitProv.Length) {
         const ProviderEntry* fromRef = Catalog_FindProvider(catalog, splitProv);
+        // Several providers list the same model id; stay on the selected one.
+        bool namesProvider =
+            raw.Length > splitProv.Length && raw.Data[splitProv.Length] == '/' &&
+            StrView_EqInsensitiveAscii(StrView{raw.Data, splitProv.Length}, splitProv);
+        if (!namesProvider && Catalog_FindModelInProvider(selected.ProviderInfo, raw))
+          fromRef = nullptr;
         if (fromRef) {
           if (fromRef != selected.ProviderInfo) selected.Settings.Profile = {};
           selected.ProviderInfo = fromRef;
