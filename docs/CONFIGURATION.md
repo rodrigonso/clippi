@@ -5,7 +5,7 @@
 | Path | Purpose |
 | --- | --- |
 | `~/.clippi/settings.json` | Provider, model, effort, trust default, permissions, retries, memory, UI |
-| `~/.clippi/auth.json` | Credentials (atomic writes, restricted perms) |
+| `~/.clippi/auth.json` | Credentials that could not be stored in the OS keychain (atomic writes, restricted perms) |
 | `~/.clippi/trust.json` | Hierarchical project trust decisions (nearest ancestor wins) |
 | `~/.clippi/hooks.json` | External lifecycle hooks |
 | `~/.clippi/models/<provider>.json` | Cached live model catalog |
@@ -27,19 +27,29 @@ Project prompt overrides, skills, and templates require trust
 
 ## Providers
 
-All use OpenAI's Responses API (`POST <base>/responses`, `store: false`,
-encrypted reasoning replay):
+Each provider uses one of four wire protocols: `openai-responses`,
+`openai-completions`, `anthropic-messages`, or `google-gemini`. The providers
+below use `openai-responses` (`store: false`, encrypted reasoning replay):
 
 | Provider | Default base URL | Key / URL env | Default model |
 | --- | --- | --- | --- |
 | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` | `openrouter/auto` |
-| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | `gpt-6.1-sol` |
-| `openai-codex` | `https://chatgpt.com/backend-api` | sign-in only, `OPENAI_CODEX_BASE_URL` | `gpt-6.1-sol` |
+| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | `gpt-5.4` |
+| `openai-codex` | `https://chatgpt.com/backend-api` | sign-in only | `gpt-5.4` |
 
 Run `/auth` to sign in, update, or remove provider credentials (or set
 `OPENROUTER_API_KEY` / `OPENAI_API_KEY`), `/model` to switch providers and
 select from the live catalog (prompting to sign in if needed), and
 `--logout <provider>` to clear stored credentials from the CLI.
+
+Clippi uses the first credential it finds:
+1. The provider's `apiKey` reference in `settings.json` (`{"env": ...}` or
+   `{"keychain": ...}`). If one is set, the sources below are not tried.
+2. The provider's environment variables
+3. The OS keychain
+4. `~/.clippi/auth.json`
+
+Local providers that need no key work without one.
 
 ## Model handoff
 
@@ -53,7 +63,8 @@ and manual context edits stay in place.
 - **Retries:** `maxRetries: 5`, `2s → 4s → 8s → 16s → 16s` backoff.
 - **Turn limit:** `maxTurns: 100` (`0` for unlimited); user steering resets.
 - **Idle dreaming:** launches `/dream` in the TUI after `cacheIdleMinutes`
-  (default `10`, `0` disables) when memory is enabled.
+  (`0` disables) when memory is enabled. Defaults to `10` for `openai-responses`
+  providers, `5` for `anthropic-messages`, and off for the rest.
 
 ## Permissions
 
@@ -81,12 +92,13 @@ Configured in `~/.clippi/hooks.json`:
   `Stop`, `StopFailure`, `SessionEnd`. `matcher` is a `|`-separated tool list
   or `*`.
 - **Stdin JSON:** `hook_event_name`, `session_id`, `cwd`, `transcript_path`,
-  plus `tool_name`, `tool_call_id`, `tool_input` (omitted if > 16 KiB), and
-  `interactive` (`PreToolUse`).
+  plus `tool_name` for tool events. `PreToolUse` also gets `tool_call_id`,
+  `interactive`, and `tool_input`, which is replaced by
+  `"tool_input_omitted": true` if the payload would reach 16 KiB.
 - **`PreToolUse`** runs synchronously before tool execution and fails closed on
   errors. Stdout JSON `{"block": true, "reason": "...", "terminate": true}`
-  outranks the exit code (`0` allow, non-zero block). Other events run async
-  and ignore output.
+  outranks the exit code (`0` allow, non-zero block). Other events run async,
+  ignore output, and do not fire under `--no-session`.
 
 ## Memory and dreaming
 

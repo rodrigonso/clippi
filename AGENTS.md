@@ -43,7 +43,7 @@ Windows, SecureTransport on macOS, and system OpenSSL on Linux. Suites are regis
 change; use `.\tools\build.ps1 -Test` before declaring a change finished.
 Network-tagged suites only run with `--all` and are not part of a normal pass.
 
-For ad-hoc scripts, `write` them to a temp file (e.g. the OS temp directory or
+For ad-hoc scripts, write them to a temp file (e.g. the OS temp directory or
 `/tmp`), run them, edit if needed, and remove them when done. Do not embed
 multi-line scripts in `shell` commands, and do not leave scratch scripts,
 scratch notes, or generated sample data in the repository tree. Nothing outside
@@ -109,11 +109,11 @@ a single transport (`src/llm/client.{h,cpp}`). Provider and model metadata come
 from a 3-layer `Catalog` (`src/llm/catalog.{h,cpp}`): built-in providers
 (OpenRouter, OpenAI, ChatGPT/Codex, Anthropic, Google, Ollama, LM Studio,
 Groq, xAI, DeepSeek, Mistral, Together, Fireworks, DeepInfra, Cerebras,
-Perplexity), an optional `models.dev` catalog cache
-(`~/.clippi/catalog/models.dev.json`), and custom `"providers"` in
-`settings.json`. Thinking signatures (`Content::Signature`) are replayed only
-when the assistant message's wire, provider, and model match the active request,
-and `reasoning_effort` is passed through at full fidelity.
+Perplexity), cached model listings (`~/.clippi/models/<provider>.json`), and
+custom `"providers"` in `settings.json`. Thinking signatures
+(`Content::Signature`) are replayed only when the assistant message's wire,
+provider, and model match the active request, and effort `ultra` is sent as
+`max` outside ChatGPT Codex.
 
 ## Sessions and files on disk
 
@@ -121,15 +121,13 @@ and `reasoning_effort` is passed through at full fidelity.
   `<session-id>.lock` sentinel that exists only while a writer holds it and a
   `<session-id>/` directory for that session's other artifacts (including
   `context.json` and `shell-<hex>.log`).
-- Config: `~/.clippi/settings.json`, `auth.json`, `trust.json`, and
-  `.clippi/hooks.json` per project. All config writes go through
+- Config: `settings.json`, `auth.json`, `trust.json`, and `hooks.json` in
+  `~/.clippi`. All config writes go through
   `ConfigFile_WriteAtomic`, which writes a sibling temp file and removes it on
   every failure path -- use it instead of writing config in place.
-- Model & provider catalogs: `~/.clippi/catalog/models.dev.json` caches the
-  `models.dev` snapshot (`clippi models sync`), and
-  `~/.clippi/models/<provider>.json` caches live `/models` listings. Resolve
-  models through `Catalog_ResolveModel` so they inherit provider defaults,
-  context windows, and effort tiers.
+- Model catalogs: `~/.clippi/models/<provider>.json` caches live `/models`
+  listings. Resolve models through `Catalog_ResolveModel` so they inherit
+  provider defaults, context windows, and effort tiers.
 - Auth & secrets: `src/auth/resolve.{h,cpp}` resolves credentials in order:
   provider `apiKey` ref (`{"env": ...}` / `{"keychain": ...}`) → env vars →
   OS keychain (falling back to `~/.clippi/auth.json` on headless machines) →

@@ -37,8 +37,8 @@ tests/      offline-by-default test runner (tests/suites.txt)
 - **Four wire protocols & 3-layer catalog:** `openai-responses` (including
   ChatGPT Codex), `openai-completions`, `anthropic-messages`, and
   `google-gemini` share one `LlmClient` transport. Providers and models come
-  from built-ins, a cached `models.dev` catalog, and custom `settings.json`
-  `"providers"`.
+  from built-ins, cached model listings (`~/.clippi/models/<provider>.json`),
+  and custom `settings.json` `"providers"`.
 
 ## Application runtime
 
@@ -71,8 +71,8 @@ belongs to one run and must stay valid until the call returns.
 ## Core SDK
 
 `clippi_core` packages `base`, `json`, `crypto`, `session`, `agent`, `prompts`,
-and `llm` (`types`, `catalog`, `retry`, `wire/*`) with zero third-party or
-network dependencies.
+`llm` (`types`, `catalog`, `retry`, `sse`, `wire/*`), and `tools` (`fs`, `glob`)
+with no third-party or network dependencies.
 
 ```powershell
 .\tools\build.ps1 -CoreOnly -Examples -Test -InstallPrefix .\out\sdk
