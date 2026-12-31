@@ -4,8 +4,10 @@
 #include <string.h>
 
 #include "auth/secrets.h"
+#include "base/sysinfo.h"
 #include "base/thread.h"
 #include "crypto/random.h"
+#include "tools/fs.h"
 
 static void Exec_AppendSbplString(StrBuf* out, StrView text) {
   StrBuf_AppendChar(out, '"');
@@ -1643,6 +1645,26 @@ static void Exec_DrainPosixPipeToBuf(int fd, StrBuf* out, u32 limit, u32 budget)
   }
 }
 
+static void Exec_AppendUnprotectedStartupWarning(Arena* arena, StrBuf* warning,
+                                                const ExecSandbox* sandbox) {
+  StrView home = Fs_RealPath(arena, Sys_HomeDir(arena));
+  if (!home.Length) return;
+  StrView data = Fs_Join(arena, home, SVL(".clippi"));
+  bool hooks = false;
+  bool startup = false;
+  for (u32 i = 0; i < sandbox->WritableRootCount; i++) {
+    StrView root = Fs_RealPath(arena, sandbox->WritableRoots[i]);
+    hooks = hooks || Fs_PathContained(root, data);
+    startup = startup || Fs_PathContained(root, home);
+  }
+  if (!hooks) return;
+  if (warning->Length) StrBuf_AppendChar(warning, ' ');
+  StrBuf_AppendCStr(warning, "Shell commands can change Clippi's hooks");
+  if (startup) StrBuf_AppendCStr(warning, " and your shell startup files");
+  StrBuf_AppendCStr(warning, ", which run without the sandbox, because the project folder "
+                             "contains them. Open a folder that doesn't to protect them.");
+}
+
 #if defined(__linux__)
 bool Exec_SandboxLimitsNetwork() { return Landlock_Abi() >= 4; }
 
@@ -1659,6 +1681,7 @@ StrView Exec_SandboxWarning(Arena* arena, const ExecSandbox* sandbox) {
     StrBuf_AppendCStr(&warning, " because the sandbox can't hide files inside a folder that "
                                 "commands can write to, or on this type of drive.");
   }
+  Exec_AppendUnprotectedStartupWarning(arena, &warning, sandbox);
   if (abi < 4) {
     if (warning.Length) StrBuf_AppendChar(&warning, ' ');
     StrBuf_AppendCStr(&warning, "Shell commands can always use the network because this kernel's "
@@ -1668,7 +1691,11 @@ StrView Exec_SandboxWarning(Arena* arena, const ExecSandbox* sandbox) {
 }
 #else
 bool Exec_SandboxLimitsNetwork() { return true; }
-StrView Exec_SandboxWarning(Arena*, const ExecSandbox*) { return {}; }
+StrView Exec_SandboxWarning(Arena* arena, const ExecSandbox* sandbox) {
+  StrBuf warning = StrBuf_Make(arena, 256);
+  Exec_AppendUnprotectedStartupWarning(arena, &warning, sandbox);
+  return StrBuf_View(&warning);
+}
 #endif
 
 ExecResult Exec_RunStreaming(Arena* arena, StrView workingDirectory, StrView command, u32 timeoutMs,
