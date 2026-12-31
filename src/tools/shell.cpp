@@ -305,6 +305,21 @@ static bool Shell_IsSimpleCommandName(StrView name) {
   return true;
 }
 
+// Given two paths, or `-` and a path, git diff can print files outside the
+// repository even without --no-index, and revisions can't be told from paths.
+static bool Shell_DiffStaysInRepository(const StrView* args, u32 count) {
+  u32 operands = 0;
+  bool pathsOnly = false;
+  for (u32 i = 0; i < count; i++) {
+    if (StrView_EqCStr(args[i], "--no-index")) return false;
+    if (!pathsOnly && StrView_EqCStr(args[i], "--"))
+      pathsOnly = true;
+    else if (pathsOnly || args[i].Data[0] != '-' || args[i].Length == 1)
+      operands++;
+  }
+  return operands < 2;
+}
+
 static bool Shell_StageQualifies(StrView stage) {
   StrView tokens[32] = {};
   u32 tokenCount = 0;
@@ -336,8 +351,9 @@ static bool Shell_StageQualifies(StrView stage) {
           StrView_EqCStr(token, "--textconv"))
         return false;
     }
+    if (StrView_EqCStr(tokens[1], "diff"))
+      return Shell_DiffStaysInRepository(tokens + 2, tokenCount - 2);
     if (StrView_EqCStr(tokens[1], "status") ||
-        StrView_EqCStr(tokens[1], "diff") ||
         StrView_EqCStr(tokens[1], "log") ||
         StrView_EqCStr(tokens[1], "show") ||
         StrView_EqCStr(tokens[1], "rev-parse") ||

@@ -143,7 +143,9 @@ static void TestToolPermissions(Arena* a) {
       "git status && rm -rf x", "git status | head", "git status > out",
       "git status; git diff", "git status &", "git status $(pwd)",
       "git status 'x'", "git diff --output=changed.txt",
-      "git show --ext-diff", "unknown-command", "git branch"};
+      "git show --ext-diff", "unknown-command", "git branch",
+      "git diff --no-index a", "git diff a ../b", "git diff --stat a /b",
+      "git diff a -- b", "git diff -- a -b", "git diff - a"};
   for (u32 i = 0; i < (u32)(sizeof(reviewerCommands) / sizeof(reviewerCommands[0]));
        i++) {
     StrBuf json = StrBuf_Make(a, 128);
@@ -155,6 +157,20 @@ static void TestToolPermissions(Arena* a) {
     CHECK(DescribeToolPermission(a, shell, StrBuf_View(&json),
                                  workingDirectory, &rejected, &rejectedErr));
     CHECK(!rejected.AutoAllow);
+  }
+
+  const char* repositoryDiffs[] = {"git diff --stat -p", "git diff HEAD",
+                                   "git diff main..HEAD", "git diff --cached -- a"};
+  for (const char* diff : repositoryDiffs) {
+    StrBuf json = StrBuf_Make(a, 128);
+    StrBuf_AppendCStr(&json, "{\"command\":\"");
+    StrBuf_AppendCStr(&json, diff);
+    StrBuf_AppendCStr(&json, "\"}");
+    ToolPermissionInfo allowed = {};
+    StrBuf allowedErr = StrBuf_Make(a, 64);
+    CHECK(DescribeToolPermission(a, shell, StrBuf_View(&json), workingDirectory,
+                                 &allowed, &allowedErr));
+    CHECK(allowed.AutoAllow);
   }
 
   ToolPermissionInfo help = {};
@@ -1338,6 +1354,39 @@ mv out.txt done.txt
 }
 #endif
 
+#if !defined(_WIN32)
+static void TestWritableStartupWarning(Arena* arena) {
+  StrView base = SVL("clippi_startup_warning_test");
+  StrView home = Fs_Join(arena, base, SVL("home"));
+  StrView data = Fs_Join(arena, home, SVL(".clippi"));
+  StrView project = Fs_Join(arena, home, SVL("project"));
+  CHECK(Fs_MkdirP(arena, data));
+  CHECK(Fs_MkdirP(arena, project));
+  StrView oldHome = Sys_HomeDir(arena);
+  setenv("HOME", StrView_DupCStr(arena, home), 1);
+
+  ExecSandbox sandbox = {};
+  sandbox.Enabled = true;
+  sandbox.WritableRootCount = 1;
+  auto warning = [&](StrView root) {
+    sandbox.WritableRoots = &root;
+    return Exec_SandboxWarning(arena, &sandbox);
+  };
+  if (!StrView_Contains(warning(home), "no file or network limits")) {
+    CHECK_ALL(StrView_Contains(warning(home), "hooks and your shell startup files"),
+              StrView_Contains(warning(base), "hooks and your shell startup files"),
+              StrView_Contains(warning(data), "Clippi's hooks, which"),
+              !StrView_Contains(warning(project), "Clippi's hooks"));
+  }
+
+  if (oldHome.Length)
+    setenv("HOME", StrView_DupCStr(arena, oldHome), 1);
+  else
+    unsetenv("HOME");
+  Fs_RemoveTree(arena, base);
+}
+#endif
+
 static void TestSandboxNetwork(Arena* arena) {
   ShellToolContext ctx = {};
   ctx.SandboxEnabled = true;
@@ -2014,6 +2063,9 @@ void TestTools() {
   TestExecSandbox(&a);
 #if defined(__linux__) && defined(__NR_landlock_create_ruleset)
   TestLinuxSandboxReads(&a);
+#endif
+#if !defined(_WIN32)
+  TestWritableStartupWarning(&a);
 #endif
   TestSandboxNetwork(&a);
   TestAskUser(&a);

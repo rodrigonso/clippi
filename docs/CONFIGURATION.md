@@ -86,7 +86,9 @@ and manual context edits stay in place.
 Select via `--permission-mode`, `/permissions`, or `Shift+Tab`:
 
 - **Ask:** prompts before shell actions.
-- **Auto** *(default)*: admits a narrow reversible shell allowlist; other
+- **Auto** *(default)*: admits a narrow reversible shell allowlist (read-only
+  `git` commands, `--help` and `--version`). `git diff` with two or more paths or
+  revisions is not on it, because it can print files outside the repository. Other
   bounded actions go to a reviewer model (`permissionReviewerModels`) which
   fails closed to human approval (or deny in headless mode). The rules are the
   same on every OS.
@@ -127,6 +129,10 @@ without it.
 
 When this machine can't limit writes or the network, or can't hide a credential
 file, Clippi says so once per session (on stderr with `-p`).
+
+On macOS and Linux it also warns when the project folder contains `~/.clippi`, as
+your home folder does. Commands can then change Clippi's hooks and, in your home
+folder, your shell startup files. Those run later without the sandbox.
 
 On macOS and Linux, Git over SSH can't use the keys, config, or known hosts in
 `~/.ssh` from a sandboxed command, even an approved one. Use HTTPS remotes or yolo
