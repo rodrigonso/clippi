@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "agent/permissions.h"
+#include "auth/secrets.h"
 #include "base/arena.h"
 #include "base/str.h"
 #include "base/thread.h"
@@ -10,9 +11,11 @@
 
 static constexpr u32 PERSISTENT_SHELL_MAX_SESSIONS = 8;
 static constexpr u32 PERSISTENT_SHELL_RING_BYTES = 256u << 10;
-// A drain copies the whole ring into the work arena.
+// A drain copies the whole ring into the work arena and may redact it twice.
 static constexpr usize PERSISTENT_SHELL_WORK_BYTES =
-    PERSISTENT_SHELL_RING_BYTES + ((usize)64 << 10);
+    (usize)PERSISTENT_SHELL_RING_BYTES * 4;
+// Shorter tails are nearly always ordinary text, so they are never held back.
+static constexpr u32 PERSISTENT_SHELL_MIN_HELD_BYTES = 4;
 static constexpr u32 PERSISTENT_SHELL_READ_HIGH_WATER =
     (PERSISTENT_SHELL_RING_BYTES * 3u) / 4u;
 static constexpr u32 PERSISTENT_SHELL_MAX_WAIT_MS = 3600000;
@@ -70,6 +73,7 @@ struct PersistentShellSlot {
   byte* Ring;
   u32 RingHead;
   u32 RingCount;
+  u32 HeldBytes;
 };
 
 struct PersistentShellManager {
@@ -105,10 +109,7 @@ static void Ring_Append(PersistentShellSlot* slot, const char* data, u32 len) {
   slot->RingCount += len;
 }
 
-static StrView Ring_Drain(Arena* arena, PersistentShellSlot* slot,
-                          u64* outDropped) {
-  if (outDropped) *outDropped = slot->DroppedBytes;
-  slot->DroppedBytes = 0;
+static StrView Ring_Copy(Arena* arena, const PersistentShellSlot* slot) {
   if (!slot->RingCount || !slot->Ring) return StrView{};
   u32 n = slot->RingCount;
   char* dst = (char*)ArenaAlloc(arena, n, 1);
@@ -117,8 +118,6 @@ static StrView Ring_Drain(Arena* arena, PersistentShellSlot* slot,
   if (first > n) first = n;
   memcpy(dst, slot->Ring + slot->RingHead, first);
   if (n > first) memcpy(dst + first, slot->Ring, n - first);
-  slot->RingHead = 0;
-  slot->RingCount = 0;
   return StrView{dst, n};
 }
 
@@ -404,11 +403,28 @@ struct SessionOutput {
 
 // The process metadata lives in arena with the result; the raw bytes only in work.
 static SessionOutput TakeOutputLocked(Arena* arena, Arena* work,
-                                      PersistentShellSlot* slot) {
+                                      PersistentShellSlot* slot, bool last) {
   SessionOutput output = {};
   output.Process = SlotProcessLocked(slot);
   output.Process.SessionId = StrView_Dup(arena, output.Process.SessionId);
-  output.Raw = Ring_Drain(work, slot, &output.Dropped);
+  output.Dropped = slot->DroppedBytes;
+  slot->DroppedBytes = 0;
+
+  // An unfinished secret stays unread until more output arrives, but only once,
+  // so that text which merely looks like one can't get stuck.
+  StrView raw = Ring_Copy(work, slot);
+  bool hold = !last && output.Process.State == ProcessState::Running &&
+              raw.Length > slot->HeldBytes;
+  u32 held = 0;
+  output.Raw = SecretRegistry_Redact(work, raw, hold ? &held : nullptr);
+  if (held && held < PERSISTENT_SHELL_MIN_HELD_BYTES) {
+    held = 0;
+    output.Raw = SecretRegistry_Redact(work, raw);
+  }
+  slot->RingHead =
+      (slot->RingHead + (raw.Length - held)) % PERSISTENT_SHELL_RING_BYTES;
+  slot->RingCount = held;
+  slot->HeldBytes = held;
   return output;
 }
 
@@ -465,7 +481,7 @@ static void FinishWaitLocked(PersistentShellManager* mgr,
                              PersistentShellSlot* slot, Arena* arena,
                              Arena* work, const WaitOutcome* trigger,
                              ToolResult* out) {
-  SessionOutput output = TakeOutputLocked(arena, work, slot);
+  SessionOutput output = TakeOutputLocked(arena, work, slot, false);
   slot->ActiveOps--;
   if (slot->Exited && slot->RingCount == 0 && !slot->Reaping &&
       slot->ActiveOps == 0) {
@@ -897,7 +913,7 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
       if (winnerIdx >= 0) break;
       if (onOutput) {
         for (u32 i = 0; i < watchCount; i++) {
-          if (watched[i]->RingCount > 0) {
+          if (watched[i]->RingCount > watched[i]->HeldBytes) {
             winnerIdx = (i32)i;
             outcome = WaitOutcome{WaitTrigger::Output, {}};
             break;
@@ -935,7 +951,8 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     }
 
     SessionOutput output = {};
-    if (winnerIdx >= 0) output = TakeOutputLocked(arena, &work, watched[winnerIdx]);
+    if (winnerIdx >= 0)
+      output = TakeOutputLocked(arena, &work, watched[winnerIdx], false);
 
     for (u32 i = 0; i < watchCount; i++) watched[i]->ActiveOps--;
     if (winnerIdx >= 0) {
@@ -988,7 +1005,7 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
       StrBuf_AppendChar(err, '\'');
       return false;
     }
-    SessionOutput output = TakeOutputLocked(arena, &work, slot);
+    SessionOutput output = TakeOutputLocked(arena, &work, slot, true);
     bool running = output.Process.State == ProcessState::Running;
     if (running) output.Process.State = ProcessState::Killed;
     ReapSlotLocked(mgr, slot, running);

@@ -193,6 +193,18 @@ void TestAuthPrecedenceAndKeychain() {
   CHECK_ALL(r.Status == AuthResolveStatus::Success,
             StrView_EqCStr(r.Auth.Token, "stored-secret-123456"));
 
+  Credential signedIn = {};
+  signedIn.Kind = CredentialKind::OAuth;
+  signedIn.AccessToken = SVL("oauth-access-123456");
+  signedIn.RefreshToken = SVL("oauth-refresh-123456");
+  signedIn.ExpiresAtMs = 9007199254740992ull;
+  CHECK(AuthStore_Write(&a, SV(authFile), p.Id, &signedIn));
+  r = Auth_ResolveProvider(&a, &p, SV(authFile), false, nullptr);
+  CHECK(r.Status == AuthResolveStatus::Success);
+  CHECK(StrView_EqCStr(
+      SecretRegistry_Redact(&a, SVL("oauth-access-123456 oauth-refresh-123456")),
+      "[REDACTED] [REDACTED]"));
+
   SetEnvVar("CLIPPI_TEST_PREC_KEY", "env-secret-123456");
   r = Auth_ResolveProvider(&a, &p, SV(authFile), false, nullptr);
   CHECK_ALL(r.Status == AuthResolveStatus::Success,
@@ -259,6 +271,27 @@ void TestSecretsRedactionAndEnvScrub() {
   CHECK_ALL(!StrView_Contains(redacted, "sk-super-secret-value-42"),
             StrView_Contains(redacted, "[REDACTED]"),
             StrView_Contains(redacted, "tiny ok"));
+
+  char longSecret[2001];
+  memset(longSecret, 'q', sizeof(longSecret) - 1);
+  longSecret[sizeof(longSecret) - 1] = '\0';
+  SecretRegistry_RegisterValue(SV(longSecret));
+  CHECK(StrView_EqCStr(SecretRegistry_Redact(&a, SV(longSecret)), "[REDACTED]"));
+
+  SecretRegistry_RegisterValue(SVL("12345678"));
+  CHECK(StrView_EqCStr(SecretRegistry_Redact(&a, SVL("123456781234567812345678")),
+                       "[REDACTED][REDACTED][REDACTED]"));
+
+  u32 unfinished = 0;
+  CHECK(StrView_EqCStr(
+      SecretRegistry_Redact(&a, SVL("ok sk-super-sec"), &unfinished), "ok "));
+  CHECK(unfinished == 12);
+  char longRun[4001];
+  memset(longRun, 'r', sizeof(longRun) - 1);
+  memcpy(longRun, "ghp_", 4);
+  longRun[sizeof(longRun) - 1] = '\0';
+  SecretRegistry_Redact(&a, SV(longRun), &unfinished);
+  CHECK(unfinished == 0);
 
   SetEnvVar("CLIPPI_SCRUB_TEST_SECRET", "top-secret-env-9999");
   SecretRegistry_RegisterEnvName(SVL("CLIPPI_SCRUB_TEST_SECRET"));

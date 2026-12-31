@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "agent/permissions.h"
+#include "auth/secrets.h"
 #include "base/arena.h"
 #include "base/file_io.h"
 #include "base/str.h"
@@ -282,6 +283,7 @@ static void TestShellCapture() {
           offset += count;
         }
         CHECK(fed);
+        CHECK(ShellCapture_Finish(&capture));
         ArenaReset(&snapshot);
         bool byBytes = false;
         StrView actual = ShellCapture_Tail(&snapshot, &capture, &byBytes);
@@ -290,7 +292,6 @@ static void TestShellCapture() {
                   ShellCapture_LineCount(&capture) == expected.TotalLines,
                   retained.Used == initial,
                   retained.Used + snapshot.Used <= (256u << 10));
-        CHECK(ShellCapture_Finish(&capture));
         CHECK(ShellCapture_Finish(&capture));
         CHECK_ALL(file.Opens == (expected.Truncated ? 1u : 0u),
                   file.Closes == file.Opens,
@@ -333,9 +334,9 @@ static void TestShellCapture() {
   capture.Newlines += (u64)1 << 32;
   u64 previousLines = ShellCapture_LineCount(&capture);
   CHECK(ShellCapture_Feed(&capture, SVL("\nx")));
+  CHECK(ShellCapture_Finish(&capture));
   CHECK_ALL(capture.TotalBytes == ((u64)1 << 32) + 60002,
             ShellCapture_LineCount(&capture) == previousLines + 1);
-  CHECK(ShellCapture_Finish(&capture));
 
   for (u32 failure = 0; failure < 4; failure++) {
     ArenaReset(&retained);
@@ -359,6 +360,30 @@ static void TestShellCapture() {
   ArenaRelease(&snapshot);
   ArenaRelease(&retained);
   ArenaRelease(&source);
+}
+
+static void TestShellCaptureRedactsSplitSecrets() {
+  Arena retained = ArenaCreate((usize)256 << 10);
+  Arena snapshot = ArenaCreate((usize)256 << 10);
+  SecretRegistry_ClearForTest();
+  SecretRegistry_RegisterValue(SVL("registered-secret-42"));
+  StrView input = SVL("a registered-secret-42 b ghp_abcdefghijklmnop c registered-sec");
+  for (u32 chunkSize = 1; chunkSize <= input.Length; chunkSize++) {
+    ArenaReset(&retained);
+    ArenaReset(&snapshot);
+    ShellCapture capture = {};
+    ShellCapture_Init(&capture, &retained, {}, nullptr);
+    for (u32 offset = 0; offset < input.Length; offset += chunkSize)
+      CHECK(ShellCapture_Feed(
+          &capture, StrView{input.Data + offset,
+                            ClippiMin(chunkSize, input.Length - offset)}));
+    CHECK(ShellCapture_Finish(&capture));
+    CHECK(StrView_EqCStr(ShellCapture_Tail(&snapshot, &capture),
+                         "a [REDACTED] b [REDACTED] c registered-sec"));
+  }
+  SecretRegistry_ClearForTest();
+  ArenaRelease(&snapshot);
+  ArenaRelease(&retained);
 }
 
 static bool TestUsesPowerShell() {
@@ -648,6 +673,7 @@ static void TestShellOverflow(Arena* a) {
 
 static void TestShell(Arena* a) {
   TestShellCapture();
+  TestShellCaptureRedactsSplitSecrets();
   TestShellStreamingProcess(a);
   Tool shell = ShellTool();
   CHECK_ALL(StrView_Eq(shell.Name, SVL("shell")), StrView_Eq(shell.Label, SVL("Shell")));
@@ -1680,6 +1706,40 @@ static void TestPersistentShellLargeOutput(Arena* a) {
   PersistentShellManager_Destroy(mgr);
 }
 
+static void TestPersistentShellRedactsSecrets(Arena* a) {
+  PersistentShellManager* mgr = PersistentShellManager_Create();
+  PersistentShellToolContext pctx = {mgr, nullptr};
+  Tool tool = PersistentShellTool(&pctx);
+  StrBuf err = StrBuf_Make(a, 128);
+  SecretRegistry_ClearForTest();
+  SecretRegistry_RegisterValue(SVL("split-secret-value-42"));
+  auto run = [&](StrView args) {
+    ToolResult out = {};
+    CHECK(RunTool(tool, a, args, &out, &err));
+    CHECK(out.Content.Count == 1);
+    return out.Content.Count == 1 ? out.Content.Data[0].Text : StrView{};
+  };
+
+  StrView text = run(
+      TestUsesPowerShell()
+          ? SVL("{\"action\":\"start\",\"command\":\"[Console]::Out.Write('k=split-secret-'); "
+                "[void][Console]::In.ReadLine(); "
+                "[Console]::Out.Write('value-42 END split-secret-'); Start-Sleep -Seconds 30\","
+                "\"until\":\"k=split-secret-\",\"wait_ms\":15000}")
+          : SVL("{\"action\":\"start\",\"command\":\"printf k=split-secret-; read -r _; "
+                "printf 'value-42 END split-secret-'; sleep 30\","
+                "\"until\":\"k=split-secret-\",\"wait_ms\":15000}"));
+  CHECK(StrView_EndsWith(text, SVL("\nk=")));
+  text = run(SVL("{\"action\":\"write\",\"session_id\":\"ps-1\",\"input\":\"\\n\","
+                 "\"until\":\"END split-secret-\",\"wait_ms\":15000}"));
+  CHECK(StrView_EndsWith(text, SVL("\n[REDACTED] END ")));
+  text = run(SVL("{\"action\":\"read\",\"session_id\":\"ps-1\",\"wait_ms\":0}"));
+  CHECK(StrView_EndsWith(text, SVL("\nsplit-secret-")));
+
+  SecretRegistry_ClearForTest();
+  PersistentShellManager_Destroy(mgr);
+}
+
 static void TestPersistentShellWaitAndUntil(Arena* a) {
   PersistentShellManager* mgr = PersistentShellManager_Create();
   PersistentShellToolContext pctx = {mgr, nullptr};
@@ -1947,6 +2007,7 @@ void TestTools() {
   TestPersistentShell(&a);
   TestProcessMetadata(&a);
   TestPersistentShellLargeOutput(&a);
+  TestPersistentShellRedactsSecrets(&a);
   TestPersistentShellWaitAndUntil(&a);
   TestSpawnIsolation(&a);
   TestShellOverflow(&a);
