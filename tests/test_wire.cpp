@@ -357,6 +357,63 @@ void TestCompletionsAdapter() {
             StrView_Contains(hfReq.Body, "\"reasoning_effort\":\"high\""),
             StrView_Contains(hfReq.Body, "\"reasoning_content\":\"Let me inspect.\""));
 
+  Model cbModel = {};
+  cbModel.Id = SVL("qwen-3.8-27b");
+  cbModel.Provider = SVL("cerebras");
+  cbModel.Api = WireApi::OpenAICompletions;
+  cbModel.Reasoning = true;
+  Message cbReply = Message_AssistantEmpty(&a);
+  cbReply.Wire = cbModel.Api;
+  cbReply.Provider = cbModel.Provider;
+  cbReply.Model = cbModel.Id;
+  WireStreamParser cbParser = adapter->BeginStream(&a, &cbModel, &cbReply, sink);
+  FeedWireSse(
+      &a, &cbParser,
+      SVL("data: {\"choices\":[{\"delta\":{\"reasoning\":\"look \"},\"finish_reason\":null}]}\n\n"
+          "data: {\"choices\":[{\"delta\":{\"reasoning\":\"first\"},\"finish_reason\":null}]}\n\n"
+          "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],"
+          "\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":5,\"cached_tokens\":30}}\n\n"
+          "data: [DONE]\n\n"),
+      17);
+  WireParseResult cbRes = cbParser.Finish(cbParser.State);
+  CHECK_ALL(cbRes.Use.CacheRead == 30, cbRes.Use.Input == 20);
+  LlmContext cbCtx = {};
+  cbCtx.Messages = &cbReply;
+  cbCtx.MessageCount = 1;
+  WireRequest cbReq = adapter->BuildRequest(
+      &a, &cbModel, &cbCtx, &opts, SVL("https://api.cerebras.ai/v1"), &auth);
+  CHECK_ALL(StrView_Contains(cbReq.Body, "\"reasoning\":\"look first\""),
+            !StrView_Contains(cbReq.Body, "\"reasoning_content\""));
+
+  ProviderModelList bareList = {};
+  CHECK(adapter->ParseModels(
+      &a, SVL("together"), SVL("https://api.together.ai/v1"),
+      SVL("[{\"id\":\"zai-org/GLM-5.3\",\"type\":\"chat\",\"display_name\":\"GLM 5.3\",\"context_length\":1048575},"
+          "{\"id\":\"vendor/embedder\",\"type\":\"embedding\",\"context_length\":512}]"),
+      &bareList));
+  CHECK(bareList.Count == 1);
+  if (bareList.Count == 1) {
+    CHECK_ALL(StrView_EqCStr(bareList.Models[0].Name, "GLM 5.3"),
+              bareList.Models[0].ContextWindow == 1048575);
+  }
+
+  ProviderModelList taggedList = {};
+  CHECK(adapter->ParseModels(
+      &a, SVL("deepinfra"), SVL("https://api.deepinfra.com/v1/openai"),
+      SVL("{\"data\":["
+          "{\"id\":\"vendor/thinker\",\"metadata\":{\"context_length\":262144,\"tags\":[\"chat\",\"vlm\",\"vision\",\"reasoning\"]}},"
+          "{\"id\":\"vendor/tts\",\"metadata\":{\"tags\":[\"tts\"]}},"
+          "{\"id\":\"vendor/untagged\",\"metadata\":null}]}"),
+      &taggedList));
+  CHECK(taggedList.Count == 2);
+  if (taggedList.Count == 2) {
+    CHECK_ALL(taggedList.Models[0].ContextWindow == 262144,
+              taggedList.Models[0].Vision == ModelVision::Supported,
+              taggedList.Models[0].Reasoning,
+              taggedList.Models[0].EffortMask == 0,
+              StrView_EqCStr(taggedList.Models[1].Id, "vendor/untagged"));
+  }
+
   ProviderModelList orList = {};
   CHECK(adapter->ParseModels(
       &a, SVL("openrouter"), SVL("https://openrouter.ai/api/v1"),

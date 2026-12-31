@@ -27,18 +27,32 @@ Project prompt overrides, skills, and templates require trust
 
 ## Providers
 
-Each provider uses one of four wire protocols: `openai-responses`,
-`openai-completions`, `anthropic-messages`, or `google-gemini`. The providers
-below use `openai-responses` (`store: false`, encrypted reasoning replay):
+Built-in providers, by wire protocol. OpenRouter, OpenAI, and ChatGPT use
+OpenAI's Responses API (`POST <base>/responses`, `store: false`, encrypted
+reasoning replay); Anthropic uses Messages, Google uses Gemini, and the rest use
+OpenAI-compatible Chat Completions (`POST <base>/chat/completions`):
 
 | Provider | Default base URL | Key / URL env | Default model |
 | --- | --- | --- | --- |
 | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` | `openrouter/auto` |
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | `gpt-5.4` |
 | `openai-codex` | `https://chatgpt.com/backend-api` | sign-in only | `gpt-5.4` |
+| `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` | `claude-sonnet-4-6` |
+| `google` | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, or `GOOGLE_API_KEY`; `GEMINI_BASE_URL` | `gemini-2.5-pro` |
+| `deepseek` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL` | `deepseek-chat` |
+| `xai` | `https://api.x.ai/v1` | `XAI_API_KEY`, `XAI_BASE_URL` | `grok-4` |
+| `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY`, `GROQ_BASE_URL` | `llama-3.3-70b-versatile` |
+| `mistral` | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY`, `MISTRAL_BASE_URL` | `mistral-large-latest` |
+| `together` | `https://api.together.ai/v1` | `TOGETHER_API_KEY`, `TOGETHER_BASE_URL` | `zai-org/GLM-5.3` |
+| `fireworks` | `https://api.fireworks.ai/inference/v1` | `FIREWORKS_API_KEY`, `FIREWORKS_BASE_URL` | `accounts/fireworks/models/glm-5p3` |
+| `deepinfra` | `https://api.deepinfra.com/v1/openai` | `DEEPINFRA_API_KEY`, `DEEPINFRA_BASE_URL` | `zai-org/GLM-5.3` |
+| `cerebras` | `https://api.cerebras.ai/v1` | `CEREBRAS_API_KEY`, `CEREBRAS_BASE_URL` | `qwen-3.8-27b` |
+| `perplexity` | `https://api.perplexity.ai/orchestrator/v1` | `PERPLEXITY_API_KEY`, `PERPLEXITY_BASE_URL` | `perplexity/glm-5.3` |
+| `ollama` | `http://127.0.0.1:11434/v1` | no key, `OLLAMA_HOST` | `qwen3:32b` |
+| `lmstudio` | `http://127.0.0.1:1234/v1` | no key, `LMSTUDIO_BASE_URL` | `local-model` |
 
 Run `/auth` to sign in, update, or remove provider credentials (or set
-`OPENROUTER_API_KEY` / `OPENAI_API_KEY`), `/model` to switch providers and
+the provider's key variable), `/model` to switch providers and
 select from the live catalog (prompting to sign in if needed), and
 `--logout <provider>` to clear stored credentials from the CLI.
 

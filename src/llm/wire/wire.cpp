@@ -335,11 +335,11 @@ JsonValue* Wire_OpenModelsArray(Arena* arena, StrView responseBody,
   *out = {};
   out->Status = ProviderModelListStatus::Failed;
   JsonValue* root = Json_ParseCopy(arena, responseBody);
-  if (!Json_IsObject(root)) {
-    out->Error = SVL("the models response is not a JSON object");
+  if (!Json_IsObject(root) && !Json_IsArray(root)) {
+    out->Error = SVL("the models response is not a JSON object or array");
     return nullptr;
   }
-  JsonValue* values = Json_Get(root, arrayKey);
+  JsonValue* values = Json_IsArray(root) ? root : Json_Get(root, arrayKey);
   if (!Json_IsArray(values)) {
     out->Error = SVL("the models response is missing its models array");
     return nullptr;
@@ -419,6 +419,16 @@ bool IsOSeriesModel(StrView base) {
   if (base.Length == 2) return true;
   char next = base.Data[2];
   return next == '-' || next == '.' || next == ':';
+}
+
+bool IsNonTextModelType(StrView type) {
+  static const char* const kTypes[] = {"image",  "embedding",  "moderation",
+                                       "rerank", "audio",      "transcribe",
+                                       "video"};
+  for (const char* t : kTypes) {
+    if (StrView_EqCStr(type, t)) return true;
+  }
+  return false;
 }
 
 bool ProviderDisablesEffort(StrView providerId) {
@@ -516,15 +526,27 @@ bool Wire_ParseOpenAIModels(Arena* arena, WireApi api, StrView providerId,
           (Json_IsArray(outMod) && !Wire_JsonArrayHasString(outMod, "text")))
         continue;
     }
-    Model m = Wire_MakeListedModel(arena, id, Json_GetStr(v, "name"),
-                                   providerId, baseUrl, api);
+    JsonValue* metadata = Json_Get(v, "metadata");
+    JsonValue* tags = Json_Get(metadata, "tags");
+    if (IsNonTextModelType(Json_GetStr(v, "type")) ||
+        (Json_IsArray(tags) && !Wire_JsonArrayHasString(tags, "chat")))
+      continue;
+    StrView name = Json_GetStr(v, "name");
+    if (!name.Length) name = Json_GetStr(v, "display_name");
+    Model m = Wire_MakeListedModel(arena, id, name, providerId, baseUrl, api);
     u32 ctx = Wire_JsonU32(v, "context_length");
     if (!ctx) ctx = Wire_JsonU32(v, "context_window");
+    if (!ctx) ctx = Wire_JsonU32(metadata, "context_length");
     if (ctx) m.ContextWindow = ctx;
     if (Json_IsArray(inMod)) {
       m.Vision = Wire_JsonArrayHasString(inMod, "image")
                      ? ModelVision::Supported
                      : ModelVision::Unsupported;
+    } else if (Json_IsArray(tags)) {
+      m.Vision = Wire_JsonArrayHasString(tags, "vision")
+                     ? ModelVision::Supported
+                     : ModelVision::Unsupported;
+      m.Reasoning = Wire_JsonArrayHasString(tags, "reasoning_effort");
     }
     if (Json_IsArray(params)) {
       if (Wire_JsonArrayHasString(params, "reasoning")) {
@@ -547,6 +569,7 @@ bool Wire_ParseOpenAIModels(Arena* arena, WireApi api, StrView providerId,
       }
     } else {
       Wire_InferModelCapabilities(&m);
+      if (Wire_JsonArrayHasString(tags, "reasoning")) m.Reasoning = true;
     }
     out->Models[out->Count++] = m;
   }

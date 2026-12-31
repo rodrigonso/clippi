@@ -19,6 +19,9 @@ bool AuthTokenCache_Store(Arena* arena, AuthTokenCache* cache, StrView provider,
 bool AuthTokenCache_Get(const AuthTokenCache* cache, StrView provider,
                         StrView* out);
 
+// Hides every catalog provider's key variables from child processes.
+void Auth_RegisterCatalogEnvNames(const Catalog* catalog);
+
 StrView Auth_ResolveToken(Arena* arena, StrView authPath, StrView providerId,
                           const char* envVar);
 

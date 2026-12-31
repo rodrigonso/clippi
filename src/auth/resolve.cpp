@@ -147,6 +147,14 @@ bool AuthTokenCache_Get(const AuthTokenCache* cache, StrView provider,
   return true;
 }
 
+void Auth_RegisterCatalogEnvNames(const Catalog* catalog) {
+  for (u32 i = 0; i < catalog->Providers.Count; i++) {
+    const ProviderEntry& provider = catalog->Providers.Data[i];
+    for (u32 e = 0; e < provider.EnvVarCount; e++)
+      SecretRegistry_RegisterEnvName(provider.EnvVars[e]);
+  }
+}
+
 StrView Auth_ResolveToken(Arena* a, StrView authPath, StrView providerId,
                           const char* envVar) {
   if (!a) return StrView{};

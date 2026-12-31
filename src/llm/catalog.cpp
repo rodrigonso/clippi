@@ -347,7 +347,7 @@ bool ParseKeyRef(Arena* arena, const JsonValue* value, KeyRef* out,
 void Catalog_Init(Catalog* catalog, Arena* arena) {
   *catalog = {};
   catalog->Mem = arena;
-  catalog->Providers = Array_Make<ProviderEntry>(arena, 16);
+  catalog->Providers = Array_Make<ProviderEntry>(arena, 24);
 
   AddBuiltinProvider(catalog, "openrouter", "OpenRouter",
                      WireApi::OpenAIResponses, "https://openrouter.ai/api/v1",
@@ -458,6 +458,75 @@ void Catalog_Init(Catalog* catalog, Arena* arena) {
                      "MISTRAL_API_KEY");
   AddBuiltinModel(catalog, "mistral", "mistral-large-latest", "Mistral Large",
                   128000, 16384, false, 0, ModelEffort::None);
+
+  constexpr u8 glm53Efforts = ModelEffort_Bit(ModelEffort::Low) |
+                              ModelEffort_Bit(ModelEffort::High) |
+                              ModelEffort_Bit(ModelEffort::Max);
+
+  AddBuiltinProvider(catalog, "together", "Together AI",
+                     WireApi::OpenAICompletions, "https://api.together.ai/v1",
+                     "TOGETHER_BASE_URL", "zai-org/GLM-5.3",
+                     ProviderAuthKind::ApiKey, false, "TOGETHER_API_KEY");
+  AddBuiltinModel(catalog, "together", "zai-org/GLM-5.3", "GLM-5.3", 1048575, 0,
+                  true, glm53Efforts, ModelEffort::High,
+                  ModelVision::Unsupported);
+  AddBuiltinModel(catalog, "together", "zai-org/GLM-5.3-Flash", "GLM-5.3 Flash",
+                  1048575, 0, true, glm53Efforts, ModelEffort::High);
+
+  // Fireworks may stop at 2048 tokens when max_tokens is omitted, and lowers a
+  // value that does not fit the context.
+  AddBuiltinProvider(catalog, "fireworks", "Fireworks AI",
+                     WireApi::OpenAICompletions,
+                     "https://api.fireworks.ai/inference/v1",
+                     "FIREWORKS_BASE_URL", "accounts/fireworks/models/glm-5p3",
+                     ProviderAuthKind::ApiKey, false, "FIREWORKS_API_KEY");
+  AddBuiltinModel(catalog, "fireworks", "accounts/fireworks/models/glm-5p3",
+                  "GLM-5.3", 1040000, 131072, true, glm53Efforts,
+                  ModelEffort::High, ModelVision::Unsupported);
+  AddBuiltinModel(catalog, "fireworks",
+                  "accounts/fireworks/models/glm-5p3-flash", "GLM-5.3 Flash",
+                  1040000, 131072, true, glm53Efforts, ModelEffort::High);
+
+  AddBuiltinProvider(catalog, "deepinfra", "DeepInfra",
+                     WireApi::OpenAICompletions,
+                     "https://api.deepinfra.com/v1/openai",
+                     "DEEPINFRA_BASE_URL", "zai-org/GLM-5.3",
+                     ProviderAuthKind::ApiKey, false, "DEEPINFRA_API_KEY");
+  AddBuiltinModel(catalog, "deepinfra", "zai-org/GLM-5.3", "GLM-5.3", 1048576,
+                  0, true, glm53Efforts, ModelEffort::High,
+                  ModelVision::Unsupported);
+  AddBuiltinModel(catalog, "deepinfra", "zai-org/GLM-5.3-Flash",
+                  "GLM-5.3 Flash", 1048576, 0, true, glm53Efforts,
+                  ModelEffort::High, ModelVision::Supported);
+
+  // Context windows are the free-tier limits; paid accounts get 131072.
+  AddBuiltinProvider(catalog, "cerebras", "Cerebras",
+                     WireApi::OpenAICompletions, "https://api.cerebras.ai/v1",
+                     "CEREBRAS_BASE_URL", "qwen-3.8-27b",
+                     ProviderAuthKind::ApiKey, false, "CEREBRAS_API_KEY");
+  AddBuiltinModel(catalog, "cerebras", "qwen-3.8-27b", "Qwen 3.8 27B", 65536, 0,
+                  true, MODEL_EFFORT_STANDARD_MASK, ModelEffort::High,
+                  ModelVision::Supported);
+  AddBuiltinModel(catalog, "cerebras", "gpt-oss-120b", "GPT-OSS 120B", 65536, 0,
+                  true, MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium,
+                  ModelVision::Unsupported);
+
+  // Perplexity rejects efforts a model does not support and does not list which
+  // apply, so these models use their default.
+  AddBuiltinProvider(catalog, "perplexity", "Perplexity",
+                     WireApi::OpenAICompletions,
+                     "https://api.perplexity.ai/orchestrator/v1",
+                     "PERPLEXITY_BASE_URL", "perplexity/glm-5.3",
+                     ProviderAuthKind::ApiKey, false, "PERPLEXITY_API_KEY");
+  AddBuiltinModel(catalog, "perplexity", "perplexity/glm-5.3", "GLM-5.3",
+                  1000000, 131072, true, 0, ModelEffort::None,
+                  ModelVision::Unsupported);
+  AddBuiltinModel(catalog, "perplexity", "perplexity/glm-5.3-flash",
+                  "GLM-5.3 Flash", 1000000, 131072, true, 0,
+                  ModelEffort::None);
+  AddBuiltinModel(catalog, "perplexity", "perplexity/deepseek-v4.1-flash",
+                  "DeepSeek V4.1 Flash", 262144, 65536, true, 0,
+                  ModelEffort::None, ModelVision::Supported);
 
   AddBuiltinProvider(catalog, "ollama", "Ollama", WireApi::OpenAICompletions,
                      "http://127.0.0.1:11434/v1", "OLLAMA_HOST", "qwen3:32b",
@@ -873,7 +942,12 @@ bool Catalog_SplitModelRef(const Catalog* catalog, StrView ref,
   if (slash > 0 && slash + 1 < ref.Length) {
     StrView prefix = {ref.Data, slash};
     StrView rest = {ref.Data + slash + 1, ref.Length - slash - 1};
-    if (Catalog_FindProvider(catalog, prefix)) {
+    const ProviderEntry* named = Catalog_FindProvider(catalog, prefix);
+    if (named) {
+      // Some model ids repeat the provider id, such as openrouter/auto.
+      if (!Catalog_FindModelInProvider(named, rest) &&
+          Catalog_FindModelInProvider(named, ref))
+        rest = ref;
       if (outProvider) *outProvider = prefix;
       if (outModelId) *outModelId = rest;
       return true;

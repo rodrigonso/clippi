@@ -83,6 +83,24 @@ void TestSplitAndResolve() {
 
   CHECK(!Catalog_ResolveModel(&catalog, &a, SVL("no-such-provider"), SVL("m"),
                               &resolvedProvider, &resolvedModel));
+
+  const char* hosted[] = {"together", "fireworks", "deepinfra", "cerebras",
+                          "perplexity"};
+  for (const char* id : hosted) {
+    CHECK(Catalog_ResolveModel(&catalog, &a, SV(id), {}, &resolvedProvider,
+                               &resolvedModel));
+    CHECK_ALL(StrView_EqCStr(resolvedModel.Provider, id),
+              resolvedModel.Id.Length > 0, resolvedModel.ContextWindow > 0,
+              resolvedModel.Api == WireApi::OpenAICompletions);
+  }
+
+  CHECK(Catalog_SplitModelRef(&catalog, SVL("perplexity/glm-5.3"), &provider,
+                              &modelId));
+  CHECK_ALL(StrView_EqCStr(provider, "perplexity"),
+            StrView_EqCStr(modelId, "perplexity/glm-5.3"));
+  CHECK(Catalog_SplitModelRef(&catalog, SVL("perplexity/perplexity/glm-5.3"),
+                              &provider, &modelId));
+  CHECK(StrView_EqCStr(modelId, "perplexity/glm-5.3"));
   ArenaRelease(&a);
 }
 

@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "app/application.h"
 #include "auth/openai_codex_oauth.h"
 #include "auth/resolve.h"
 #include "auth/secrets.h"
@@ -279,6 +280,15 @@ void TestSecretsRedactionAndEnvScrub() {
             StrView_Contains(outView, "val="));
 
   SetEnvVar("CLIPPI_SCRUB_TEST_SECRET", nullptr);
+  SecretRegistry_ClearForTest();
+
+  Catalog catalog = {};
+  AppCatalog_Init(&catalog, &a, {});
+  const char* keys[] = {"OPENAI_API_KEY",    "GOOGLE_API_KEY",
+                        "TOGETHER_API_KEY",  "FIREWORKS_API_KEY",
+                        "DEEPINFRA_API_KEY", "CEREBRAS_API_KEY",
+                        "PERPLEXITY_API_KEY"};
+  for (const char* key : keys) CHECK(SecretRegistry_IsScrubbedEnvName(SV(key)));
   SecretRegistry_ClearForTest();
   ArenaRelease(&a);
 }
