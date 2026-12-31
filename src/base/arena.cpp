@@ -110,6 +110,7 @@ void ArenaTrim(Arena* a, usize keepBytes) {
   if (keepBytes >= a->Committed) return;
   usize keep = RoundUp(keepBytes, ArenaPageSize());
   if (keep >= a->Committed) return;
+  CLIPPI_ASAN_UNPOISON(a->Base + keep, a->Committed - keep);
 #if defined(_WIN32)
   if (!VirtualFree(a->Base + keep, a->Committed - keep, MEM_DECOMMIT)) CLIPPI_TRAP();
 #else

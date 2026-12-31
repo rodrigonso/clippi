@@ -1228,14 +1228,32 @@ struct ExecProcess {
   i32 ExitCode;
 };
 
-static void Exec_TerminateDescendants(DWORD rootPid) {
-  if (!rootPid) return;
-  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snap == INVALID_HANDLE_VALUE) return;
+static bool Exec_ProcessCreated(HANDLE process, u64* created) {
+  FILETIME creation, exited, kernel, user;
+  if (!GetProcessTimes(process, &creation, &exited, &kernel, &user)) return false;
+  *created = ((u64)creation.dwHighDateTime << 32) | creation.dwLowDateTime;
+  return true;
+}
+
+static void Exec_TerminateDescendants(HANDLE root) {
   struct ProcEntry {
     DWORD Pid;
     DWORD ParentPid;
   };
+  struct ProcNode {
+    HANDLE Process;
+    DWORD Pid;
+    u64 Created;
+  };
+  ProcNode nodes[256];
+  nodes[0] = ProcNode{root, GetProcessId(root), 0};
+  if (!Exec_ProcessCreated(root, &nodes[0].Created)) return;
+
+  FILETIME now;
+  GetSystemTimePreciseAsFileTime(&now);
+  u64 snapshotTime = ((u64)now.dwHighDateTime << 32) | now.dwLowDateTime;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return;
   ProcEntry all[2048];
   u32 allCount = 0;
   PROCESSENTRY32W pe = {};
@@ -1249,28 +1267,27 @@ static void Exec_TerminateDescendants(DWORD rootPid) {
   }
   CloseHandle(snap);
 
-  DWORD queue[256];
-  u32 head = 0, tail = 0;
-  DWORD selfPid = GetCurrentProcessId();
-  queue[tail++] = rootPid;
-  while (head < tail) {
-    DWORD parent = queue[head++];
-    for (u32 i = 0; i < allCount; i++) {
-      if (all[i].ParentPid != parent || all[i].Pid == 0 ||
-          all[i].Pid == selfPid) {
-        continue;
+  // Windows reuses PIDs and never clears a dead parent's, so a matching ParentPid
+  // can belong to an unrelated process. Only one created no earlier than its parent is a child.
+  u32 count = 1;
+  for (u32 head = 0; head < count; head++) {
+    for (u32 i = 0; i < allCount && count < 256; i++) {
+      if (all[i].ParentPid != nodes[head].Pid) continue;
+      HANDLE child = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                                 FALSE, all[i].Pid);
+      if (!child) continue;
+      u64 created = 0;
+      if (Exec_ProcessCreated(child, &created) && created >= nodes[head].Created &&
+          created <= snapshotTime) {
+        nodes[count++] = ProcNode{child, all[i].Pid, created};
+      } else {
+        CloseHandle(child);
       }
-      bool seen = false;
-      for (u32 j = 0; j < tail && !seen; j++) seen = (queue[j] == all[i].Pid);
-      if (!seen && tail < 256) queue[tail++] = all[i].Pid;
     }
   }
-  for (u32 i = tail; i > 1; i--) {
-    HANDLE child = OpenProcess(PROCESS_TERMINATE, FALSE, queue[i - 1]);
-    if (child) {
-      TerminateProcess(child, 1);
-      CloseHandle(child);
-    }
+  for (u32 i = count; i > 1; i--) {
+    TerminateProcess(nodes[i - 1].Process, 1);
+    CloseHandle(nodes[i - 1].Process);
   }
 }
 
@@ -1414,7 +1431,7 @@ void Exec_ProcessKill(ExecProcess* proc) {
   if (!proc) return;
   Atomic_StoreI32(&proc->Killed, 1);
   Exec_ProcessCloseStdin(proc);
-  if (proc->Process) Exec_TerminateDescendants(GetProcessId(proc->Process));
+  if (proc->Process) Exec_TerminateDescendants(proc->Process);
   if (proc->Job) TerminateJobObject(proc->Job, 1);
   if (proc->Process) TerminateProcess(proc->Process, 1);
   if (proc->OutRead) CancelIoEx(proc->OutRead, nullptr);
