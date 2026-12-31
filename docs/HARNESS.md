@@ -94,7 +94,8 @@ that matter a lot for real-world reliability and cost:
    `no_new_privs` on Linux, and restricted tokens + hardened Job Objects on
    Windows requires no per-tool policy duplication (`--permission-mode yolo`
    bypasses the sandbox for container benchmarks). They are not equally strong:
-   Windows limits neither files nor network. See
+   Windows limits neither files nor network, and Linux can hide credential files
+   only outside folders that commands can write to. See
    [Shell sandbox](CONFIGURATION.md#shell-sandbox).
 
 ## Release footprint

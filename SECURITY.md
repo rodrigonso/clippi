@@ -29,11 +29,12 @@ but how much depends on the system:
 | | File writes | Network | Reading `~/.ssh`, `~/.aws`, `auth.json` |
 | --- | --- | --- | --- |
 | macOS | limited | blocked unless approved | blocked |
-| Linux, Landlock ABI 4+ | limited | TCP blocked unless approved | not blocked |
-| Linux, older Landlock | limited | not blocked | not blocked |
+| Linux, Landlock ABI 4+ | limited | TCP blocked unless approved | blocked, with [exceptions](docs/CONFIGURATION.md#credential-files-on-linux) |
+| Linux, older Landlock | limited | not blocked | blocked, with the same exceptions |
 | Linux without Landlock | not limited | not blocked | not blocked |
 | Windows | not limited | not blocked | not blocked |
 
+If Landlock is present but its rules can't be applied, the command is refused.
 Yolo mode and `/dream` run without the sandbox. See
 [Shell sandbox](docs/CONFIGURATION.md#shell-sandbox) for the details.
 
