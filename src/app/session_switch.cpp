@@ -166,8 +166,10 @@ SessionResult Frontend_SwitchToLog(Frontend* rt, SessionLog target, const Sessio
   options.Prompt = current->PromptOptions;
   bool changedProject = project != previous;
   SessionResult result = Frontend_OpenSession(rt, project, target, info->SessionId, &options);
-  if (SessionResult_IsOk(result) && changedProject)
-    EmitPromptDiagnostics(rt->Session->Prompt, ux);
+  if (SessionResult_IsOk(result)) {
+    if (changedProject) EmitPromptDiagnostics(rt->Session->Prompt, ux);
+    Frontend_WarnSandbox(rt);
+  }
   return result;
 }
 

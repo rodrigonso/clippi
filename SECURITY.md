@@ -22,15 +22,30 @@ are credited in the advisory unless they prefer otherwise.
 
 ## Scope
 
-Clippi runs tools with your user's permissions, and its permission modes are an
-approval policy, not a sandbox. Reports are most useful when they show Clippi
-doing something it should have refused or asked about, for example:
+Clippi runs tools as your user. Its permission modes decide which commands run.
+In Ask and Auto modes a separate OS sandbox limits what a running command can do,
+but how much depends on the system:
+
+| | File writes | Network | Reading `~/.ssh`, `~/.aws`, `auth.json` |
+| --- | --- | --- | --- |
+| macOS | limited | blocked unless approved | blocked |
+| Linux, Landlock ABI 4+ | limited | TCP blocked unless approved | not blocked |
+| Linux, older Landlock | limited | not blocked | not blocked |
+| Linux without Landlock | not limited | not blocked | not blocked |
+| Windows | not limited | not blocked | not blocked |
+
+Yolo mode and `/dream` run without the sandbox. See
+[Shell sandbox](docs/CONFIGURATION.md#shell-sandbox) for the details.
+
+Reports are most useful when they show Clippi doing something it should have
+refused or asked about, for example:
 
 - a tool call that runs without approval in Ask mode, or that bypasses an
   external `PreToolUse` hook
 - an Auto-mode action admitted without review that should not have been, such
-  as a shell command that writes outside the workspace or under `.git`,
-  `.clippi`, or `.agents`
+  as a shell command that changes files or uses the network
+- a sandboxed command that gets past a limit the table above says applies, or
+  that has network access without an approval that said so
 - a shell command that writes to a memory wiki's `journal.jsonl` or `.dream/`
 - project prompt files, skills, or templates loaded without project trust
 - credentials or API keys written to logs, the transcript, the clipboard, or

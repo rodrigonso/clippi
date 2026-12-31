@@ -45,7 +45,7 @@ static StrView Slurp(Arena* a, const char* path) {
 
 static bool RunTool(const Tool& t, Arena* a, StrView argsJson, ToolResult* out,
                     StrBuf* err, const ToolUpdateSink* updates = nullptr,
-                    volatile i32* abort = nullptr) {
+                    volatile i32* abort = nullptr, bool approved = false) {
   JsonSchema schema = {};
   if (!JsonSchema_Compile(a, t.ParamsJsonSchema, &schema, err)) return false;
   JsonValue* root = Json_Parse(a, argsJson);
@@ -61,7 +61,7 @@ static bool RunTool(const Tool& t, Arena* a, StrView argsJson, ToolResult* out,
   if (!JsonSchema_Validate(a, &schema, root, err)) return false;
   StrBuf canonical = StrBuf_Make(a, argsJson.Length + 32);
   Json_WriteValue(&canonical, root);
-  ToolArgs args = {root, StrBuf_View(&canonical)};
+  ToolArgs args = {root, StrBuf_View(&canonical), approved};
   return t.Execute(t.Ctx, a, SV("id"), &args, abort, updates, out, err);
 }
 
@@ -1123,6 +1123,81 @@ static void TestExecSandbox(Arena* arena) {
 #endif
 }
 
+static void TestSandboxNetwork(Arena* arena) {
+  ShellToolContext ctx = {};
+  ctx.SandboxEnabled = true;
+  ctx.NetworkOnApproval = true;
+  ExecSandbox sandbox = {};
+  CHECK(ShellSandbox_Resolve(arena, &ctx, true, &sandbox));
+  CHECK(sandbox.AllowNetwork);
+  CHECK(ShellSandbox_Resolve(arena, &ctx, false, &sandbox));
+  CHECK(!sandbox.AllowNetwork);
+  ctx.NetworkOnApproval = false;
+  CHECK(ShellSandbox_Resolve(arena, &ctx, true, &sandbox));
+  CHECK(!sandbox.AllowNetwork);
+
+  bool limits = Exec_SandboxLimitsNetwork();
+  const char* unrestricted = "network is not restricted on this system";
+  Tool shell = ShellTool(&ctx);
+  ToolPermissionInfo info = {};
+  StrBuf err = StrBuf_Make(arena, 128);
+  CHECK(DescribeToolPermission(arena, shell, SVL("{\"command\":\"npm install\"}"), {}, &info,
+                               &err));
+  CHECK_ALL(!info.AutoAllow,
+            StrView_EqCStr(info.Network, limits ? "network stays blocked" : unrestricted));
+  ctx.NetworkOnApproval = true;
+  CHECK(DescribeToolPermission(arena, shell, SVL("{\"command\":\"npm install\"}"), {}, &info,
+                               &err));
+  CHECK(StrView_EqCStr(info.Network, limits ? "with network access" : unrestricted));
+
+#if !defined(_WIN32)
+  if (limits) {
+    StrView probe = SVL(
+        "{\"command\":\"(exec 3<>/dev/tcp/127.0.0.1/1) 2>&1; echo probed\"}");
+    for (u32 i = 0; i < 2; i++) {
+      ToolResult out = {};
+      CHECK(RunTool(shell, arena, probe, &out, &err, nullptr, nullptr, i == 1));
+      CHECK_ALL(out.Content.Count == 1,
+                StrView_Contains(out.Content.Data[0].Text, "probed"),
+                StrView_Contains(out.Content.Data[0].Text, "refused") == (i == 1));
+    }
+  }
+#endif
+
+  PersistentShellManager* mgr = PersistentShellManager_Create();
+  PersistentShellToolContext pctx = {mgr, &ctx};
+  Tool persistent = PersistentShellTool(&pctx);
+  CHECK(DescribeToolPermission(arena, persistent, SVL("{\"action\":\"start\"}"), {}, &info,
+                               &err));
+  CHECK_ALL(!info.AutoAllow,
+            StrView_EqCStr(info.Network, limits ? "with network access" : unrestricted));
+  CHECK(!DescribeToolPermission(
+      arena, persistent,
+      SVL("{\"action\":\"write\",\"session_id\":\"ps-1\",\"input\":\"x\"}"), {}, &info, &err));
+  CHECK(StrView_Contains(StrBuf_View(&err), "ps-1"));
+
+  const char* reach[] = {"this shell has no network access", "this shell has network access",
+                         "this shell runs without a sandbox"};
+  for (u32 i = 0; i < 3; i++) {
+    ctx.SandboxEnabled = i < 2;
+    ToolResult started = {};
+    CHECK(RunTool(persistent, arena, SVL("{\"action\":\"start\",\"wait_ms\":0}"), &started, &err,
+                  nullptr, nullptr, i == 1));
+    CHECK(started.Content.Count == 1);
+    ctx.SandboxEnabled = true;
+    ctx.NetworkOnApproval = i != 1;
+    StrBuf write = StrBuf_Make(arena, 96);
+    StrBuf_AppendCStr(&write, "{\"action\":\"write\",\"input\":\"x\",\"session_id\":\"ps-");
+    StrBuf_AppendU64(&write, i + 1);
+    StrBuf_AppendCStr(&write, "\"}");
+    CHECK(DescribeToolPermission(arena, persistent, StrBuf_View(&write), {}, &info, &err));
+    CHECK_ALL(!info.AutoAllow,
+              StrView_EqCStr(info.Network, limits || i == 2 ? reach[i] : unrestricted));
+    ctx.NetworkOnApproval = true;
+  }
+  PersistentShellManager_Destroy(mgr);
+}
+
 static StrView ExtractSessionId(StrView text) {
   StrView prefix = SVL("session_id: ");
   if (!StrView_StartsWith(text, prefix)) return {};
@@ -1593,6 +1668,7 @@ void TestTools() {
   TestSpawnIsolation(&a);
   TestShellOverflow(&a);
   TestExecSandbox(&a);
+  TestSandboxNetwork(&a);
   TestAskUser(&a);
   ArenaRelease(&a);
 }

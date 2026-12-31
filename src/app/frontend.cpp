@@ -8,6 +8,7 @@
 #include "app/settings.h"
 #include "app/tui_bridge.h"
 #include "base/thread.h"
+#include "tools/exec.h"
 
 void Frontend_SyncSessionTitle(Frontend* rt) {
   if (!rt || !rt->TuiView || !rt->Session || !rt->Session->Harness) return;
@@ -285,12 +286,39 @@ bool Frontend_PersistSettings(Frontend* rt) {
   return saved;
 }
 
+void Frontend_WarnSandbox(Frontend* rt) {
+  AppSession* session = rt->Session;
+  if (session->SandboxWarned ||
+      AgentHarness_GetPermissionMode(session->Harness) == AgentPermissionMode::Yolo)
+    return;
+  const AgentHarnessConfig& config = session->Harness->Config;
+  bool hasShell = false;
+  for (u32 i = 0; i < config.ToolCount && !hasShell; i++)
+    hasShell = StrView_EqCStr(config.Tools[i].Name, "shell") ||
+               StrView_EqCStr(config.Tools[i].Name, "persistent_shell");
+  if (!hasShell) return;
+  session->SandboxWarned = true;
+  StrView warning = Exec_SandboxWarning();
+  if (!warning.Length) return;
+  if (!rt->TuiView) {
+    fprintf(stderr, "warning: %.*s\n", (int)warning.Length, warning.Data);
+    return;
+  }
+  Arena scratch = ArenaCreate((usize)4 << 10);
+  StrBuf message = StrBuf_Make(&scratch, warning.Length + 9);
+  StrBuf_AppendCStr(&message, "warning: ");
+  StrBuf_Append(&message, warning);
+  Tui_CommandNotice(rt->TuiView, StrBuf_View(&message));
+  ArenaRelease(&scratch);
+}
+
 bool Frontend_CommitPermissionMode(Frontend* rt, AgentPermissionMode mode) {
   if (!rt || !rt->Session) return false;
   rt->App->Settings.PermissionMode = mode;
   if (rt->TuiView)
     Tui_SetPermissionMode(rt->TuiView, TuiBridge_ToTuiPermissionMode(mode),
                           rt->App->Settings.YoloAcknowledged);
+  Frontend_WarnSandbox(rt);
   return Frontend_PersistSettings(rt);
 }
 

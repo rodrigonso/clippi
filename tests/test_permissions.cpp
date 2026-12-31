@@ -183,6 +183,103 @@ bool AbortReview(void* user, Arena*, const AgentPermissionReviewRequest*,
   return true;
 }
 
+bool DescribeNetwork(void*, Arena*, const ToolArgs* args, const ToolPermissionScope*,
+                     ToolPermissionInfo* out, StrBuf*) {
+  out->Action = SVL("Run shell command");
+  out->Network = SVL("with network access");
+  out->AutoAllow = StrView_EqCStr(ToolArgs_GetStr(args, "command"), "listed");
+  return true;
+}
+
+struct NetworkApprovalState {
+  u32 Choice;
+  u32 Prompts;
+  u32 Reviews;
+  bool Allow;
+};
+
+bool NetworkAsk(void* user, Arena*, const AgentAskRequest* request, AgentAskResponse* out) {
+  NetworkApprovalState* state = (NetworkApprovalState*)user;
+  state->Prompts++;
+  CHECK_ALL(request->ChoiceCount == 3,
+            StrView_EqCStr(request->Choices[0], "Allow once, with network access"),
+            StrView_EqCStr(request->Choices[1],
+                           "Always for this session, with network access"),
+            StrView_EqCStr(request->Choices[2], "Deny"));
+  out->Status = AgentAskStatus::Answered;
+  out->ChoiceIndex = state->Choice;
+  return true;
+}
+
+bool NetworkReview(void* user, Arena*, const AgentPermissionReviewRequest* request, volatile i32*,
+                   AgentPermissionReviewResult* out) {
+  NetworkApprovalState* state = (NetworkApprovalState*)user;
+  state->Reviews++;
+  CHECK(StrView_EqCStr(request->Network, "with network access"));
+  out->Decision = state->Allow ? AgentPermissionReviewDecision::Allow
+                               : AgentPermissionReviewDecision::Ask;
+  out->Rationale = SVL("reviewed");
+  return true;
+}
+
+void TestExplicitApproval() {
+  Arena arena = ArenaCreate();
+  NetworkApprovalState state = {};
+  AgentAskUser ask = {&state, NetworkAsk};
+  AgentPermissionEngine engine = {};
+  AgentPermissionEngine_Init(&engine, AgentPermissionMode::Auto, SVL("C:\\work"), &ask,
+                             {&state, NetworkReview});
+  AgentPermissionEngine_BeginRun(&engine);
+  Tool tool = SensitiveTool();
+  tool.DescribePermission = DescribeNetwork;
+  AgentPermissionGate gate = Gate(&engine, &arena);
+  ToolArgs listed = Args(&arena, SVL("{\"command\":\"listed\"}"));
+  ToolArgs reviewed = Args(&arena, SVL("{\"command\":\"reviewed\"}"));
+  ToolArgs recovered = Args(&arena, SVL("{\"command\":\"recovered\"}"));
+  AgentPermissionDecision decision = {};
+
+  AgentPermission_Decide(&arena, &gate, &tool, &listed, &decision);
+  CHECK_ALL(!decision.Block, !decision.Approved, state.Reviews == 0);
+
+  state.Allow = true;
+  AgentPermission_Decide(&arena, &gate, &tool, &reviewed, &decision);
+  CHECK_ALL(!decision.Block, decision.Approved, state.Reviews == 1);
+  AgentPermission_Decide(&arena, &gate, &tool, &reviewed, &decision);
+  CHECK_ALL(!decision.Block, decision.Approved, state.Reviews == 1);
+
+  state.Allow = false;
+  AgentPermission_Decide(&arena, &gate, &tool, &recovered, &decision);
+  CHECK_ALL(decision.Block, !decision.Approved);
+  StrView resolved = {};
+  StrBuf error = StrBuf_Make(&arena, 128);
+  CHECK(AgentPermission_ResolveRequest(&engine, &arena, RequestId(&arena, decision.Reason),
+                                       nullptr, &resolved, &error));
+  AgentPermission_Decide(&arena, &gate, &tool, &recovered, &decision);
+  CHECK_ALL(!decision.Block, decision.Approved, state.Prompts == 1);
+
+  AgentPermissionEngine_SetMode(&engine, AgentPermissionMode::Ask);
+  AgentPermission_Decide(&arena, &gate, &tool, &reviewed, &decision);
+  CHECK_ALL(!decision.Block, decision.Approved, state.Prompts == 2);
+  state.Choice = 2;
+  AgentPermission_Decide(&arena, &gate, &tool, &listed, &decision);
+  CHECK_ALL(decision.Block, !decision.Approved);
+  state.Choice = 1;
+  AgentPermission_Decide(&arena, &gate, &tool, &listed, &decision);
+  CHECK_ALL(!decision.Block, decision.Approved, state.Prompts == 4);
+
+  AgentPermissionEngine_SetMode(&engine, AgentPermissionMode::Auto);
+  AgentPermission_Decide(&arena, &gate, &tool, &listed, &decision);
+  CHECK_ALL(!decision.Block, decision.Approved, state.Prompts == 4);
+
+  AgentPermissionEngine_SetMode(&engine, AgentPermissionMode::Yolo);
+  AgentPermission_Decide(&arena, &gate, &tool, &reviewed, &decision);
+  CHECK_ALL(!decision.Block, !decision.Approved);
+
+  AgentPermissionEngine_EndRun(&engine);
+  AgentPermissionEngine_Close(&engine);
+  ArenaRelease(&arena);
+}
+
 void TestModeHelpers() {
   AgentPermissionMode mode = AgentPermissionMode::Yolo;
   CHECK(AgentPermissionMode_Parse(SVL("ask"), &mode));
@@ -730,10 +827,11 @@ void TestPermissionPromptModes() {
   ArenaRelease(&arena);
 }
 
-bool CountExec(void* user, Arena* arena, StrView, const ToolArgs*,
+bool CountExec(void* user, Arena* arena, StrView, const ToolArgs* args,
                volatile i32*, const ToolUpdateSink*, ToolResult* out,
                StrBuf*) {
   (*(u32*)user)++;
+  CHECK(args->Approved);
   out->Content = Array_Make<Content>(arena, 1);
   Array_Push(&out->Content, Content_Text(SVL("ran")));
   return true;
@@ -907,6 +1005,7 @@ void TestHarnessReviewerIsolation() {
 void TestPermissions() {
   TestModeHelpers();
   TestModesAndRecovery();
+  TestExplicitApproval();
   TestLiveModeChangeAndFastPaths();
   TestGrantCapAndUnbindableKeys();
   TestClippedActionNeedsPerson();

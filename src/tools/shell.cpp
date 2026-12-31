@@ -432,11 +432,46 @@ static StrView Shell_CanonicalPermissionCommand(Arena* arena, StrView command,
   return StrBuf_View(&canonical);
 }
 
+bool ShellSandbox_Resolve(Arena* arena, const ShellToolContext* shell,
+                          bool approved, ExecSandbox* out) {
+  *out = {};
+  if (!shell || !shell->SandboxEnabled ||
+      (shell->Permissions && AgentPermissionEngine_GetMode(shell->Permissions) ==
+                                 AgentPermissionMode::Yolo))
+    return false;
+  out->Enabled = true;
+  out->AllowNetwork = approved && shell->NetworkOnApproval;
+  u32 maxRoots = shell->WritableRootCount + (shell->Directory.Length ? 1u : 0u);
+  StrView* roots = maxRoots ? ArenaPushArray(arena, StrView, maxRoots) : nullptr;
+  u32 rootCount = 0;
+  for (u32 i = 0; i < shell->WritableRootCount; i++)
+    if (shell->WritableRoots[i].Length)
+      roots[rootCount++] = shell->WritableRoots[i];
+  if (shell->Directory.Length) {
+    bool present = false;
+    for (u32 i = 0; i < rootCount && !present; i++)
+      present = StrView_Eq(roots[i], shell->Directory);
+    if (!present) roots[rootCount++] = shell->Directory;
+  }
+  out->WritableRoots = roots;
+  out->WritableRootCount = rootCount;
+  out->DeniedReadPaths = shell->DeniedReadPaths;
+  out->DeniedReadPathCount = shell->DeniedReadPathCount;
+  return true;
+}
+
+StrView ShellSandbox_ApprovalNetwork(const ShellToolContext* shell) {
+  if (!shell || !shell->SandboxEnabled) return {};
+  if (!Exec_SandboxLimitsNetwork())
+    return SVL("network is not restricted on this system");
+  return shell->NetworkOnApproval ? SVL("with network access")
+                                  : SVL("network stays blocked");
+}
+
 static bool ShellDescribePermission(void* ctx, Arena* arena,
                                     const ToolArgs* args,
                                     const ToolPermissionScope* scope,
                                     ToolPermissionInfo* out, StrBuf* err) {
-  const ShellToolContext* shell = (const ShellToolContext*)ctx;
   (void)scope;
   StrView command = ToolArgs_GetStr(args, "command");
   if (command.Length == 0) {
@@ -449,11 +484,6 @@ static bool ShellDescribePermission(void* ctx, Arena* arena,
   StrView canonical =
       Shell_CanonicalPermissionCommand(arena, command, &autoAllow,
                                        &stableCanonical);
-#if defined(__APPLE__)
-  if (shell && shell->SandboxEnabled) autoAllow = true;
-#else
-  (void)shell;
-#endif
   StrView identity = stableCanonical ? canonical : command;
   StrBuf action = StrBuf_Make(arena, identity.Length + sizeof("Run "));
   StrBuf_AppendCStr(&action, "Run ");
@@ -466,6 +496,7 @@ static bool ShellDescribePermission(void* ctx, Arena* arena,
     StrBuf_Append(&key, identity);
     out->GrantKey = StrBuf_View(&key);
   }
+  out->Network = ShellSandbox_ApprovalNetwork((const ShellToolContext*)ctx);
   out->AutoAllow = autoAllow;
   return true;
 }
@@ -504,32 +535,9 @@ static bool ShellExec(void* ctx, Arena* arena, StrView id,
   ShellCapture_Init(&capture.Output, &work, shell ? shell->Directory : StrView{},
                      shell ? shell->OutputIo : nullptr);
   capture.Updates = updates;
+  ExecSandbox sandbox;
   bool sandboxActive =
-      shell && shell->SandboxEnabled &&
-      (!shell->Permissions ||
-       AgentPermissionEngine_GetMode(shell->Permissions) !=
-           AgentPermissionMode::Yolo);
-  ExecSandbox sandbox = {};
-  if (sandboxActive) {
-    sandbox.Enabled = true;
-    sandbox.AllowNetwork = shell->SandboxAllowNetwork;
-    u32 maxRoots = shell->WritableRootCount + (shell->Directory.Length ? 1u : 0u);
-    StrView* roots = maxRoots ? ArenaPushArray(&work, StrView, maxRoots) : nullptr;
-    u32 rootCount = 0;
-    for (u32 i = 0; i < shell->WritableRootCount; i++)
-      if (shell->WritableRoots[i].Length)
-        roots[rootCount++] = shell->WritableRoots[i];
-    if (shell->Directory.Length) {
-      bool present = false;
-      for (u32 i = 0; i < rootCount && !present; i++)
-        present = StrView_Eq(roots[i], shell->Directory);
-      if (!present) roots[rootCount++] = shell->Directory;
-    }
-    sandbox.WritableRoots = roots;
-    sandbox.WritableRootCount = rootCount;
-    sandbox.DeniedReadPaths = shell->DeniedReadPaths;
-    sandbox.DeniedReadPathCount = shell->DeniedReadPathCount;
-  }
+      ShellSandbox_Resolve(&work, shell, args->Approved, &sandbox);
   ExecResult r = Exec_RunStreaming(&work, shell ? shell->WorkingDirectory : StrView{},
                                    command, ms, abort, Shell_OnData, &capture,
                                    sandboxActive ? &sandbox : nullptr);

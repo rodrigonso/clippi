@@ -612,6 +612,7 @@ static AppCommandHandlerResult HandleReloadCommand(void* user, const AppCommandU
     settings.Theme = current.Theme;
     settings.ModelHandoff = current.ModelHandoff;
     settings.Memory = current.Memory;
+    settings.NetworkOnApproval = current.NetworkOnApproval;
     settings.DreamModel = current.DreamModel;
     settings.HasCacheIdleMinutes = current.HasCacheIdleMinutes;
     settings.CacheIdleMinutes = current.CacheIdleMinutes;
@@ -680,6 +681,8 @@ static AppCommandHandlerResult HandleReloadCommand(void* user, const AppCommandU
   current.Theme = settings.Theme;
   current.ModelHandoff = settings.ModelHandoff;
   current.Memory = settings.Memory;
+  current.NetworkOnApproval = settings.NetworkOnApproval;
+  session->Shell.NetworkOnApproval = settings.NetworkOnApproval;
   if (!StrView_Eq(current.DreamModel, settings.DreamModel))
     current.DreamModel = StrView_Dup(rt->App->Mem, settings.DreamModel);
   current.HasCacheIdleMinutes = settings.HasCacheIdleMinutes;
@@ -696,6 +699,7 @@ static AppCommandHandlerResult HandleReloadCommand(void* user, const AppCommandU
   AppAuth_Invalidate(rt->App->Auth);
 
   EmitPromptDiagnostics(session->Prompt, ux);
+  Frontend_WarnSandbox(rt);
   StrView report = PromptContextReport(&rt->CommandMem, session->Prompt, hasProjectResources,
                                        trust.Trusted, SVL("Prompt context reloaded."));
   ArenaRelease(&scratch);

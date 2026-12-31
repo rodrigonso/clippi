@@ -24,6 +24,7 @@ struct AppSession {
   ShellToolContext Shell;
   StrView WritableRoots[2];
   PersistentShellManager* PersistentShell;
+  bool SandboxWarned;
 };
 
 struct AppSessionOptions {

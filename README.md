@@ -29,9 +29,12 @@ sandboxing, multiplexed persistent shells, and four wire protocols.
 - **Self-editable context & `[meter]`:** per-turn usage footer plus editable
   `context.json` so the model can prune history or attach images without
   breaking prompt caches when left untouched.
-- **OS shell sandboxing:** Seatbelt on macOS, Landlock + `no_new_privs` on
-  Linux, restricted tokens + hardened Job Objects on Windows
-  (`--permission-mode yolo` bypasses).
+- **OS shell sandboxing:** Seatbelt on macOS and Landlock on Linux limit file
+  writes and block the network until you or the reviewer approve a command (Linux
+  needs Landlock ABI 4 for the network part). Windows only drops privileges and
+  applies job limits: files and network are not restricted.
+  `--permission-mode yolo` turns the sandbox off.
+  [Details](docs/CONFIGURATION.md#shell-sandbox).
 - **Multi-provider, four wire protocols:** OpenAI, Anthropic, Gemini,
   OpenRouter, ChatGPT OAuth, Ollama, LM Studio, DeepSeek, DeepInfra, Groq, xAI,
   Mistral, Together, Fireworks, Cerebras, Perplexity,

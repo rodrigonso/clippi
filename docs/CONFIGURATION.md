@@ -73,8 +73,43 @@ Select via `--permission-mode`, `/permissions`, or `Shift+Tab`:
 - **Ask:** prompts before shell actions.
 - **Auto** *(default)*: admits a narrow reversible shell allowlist; other
   bounded actions go to a reviewer model (`permissionReviewerModels`) which
-  fails closed to human approval (or deny in headless mode).
+  fails closed to human approval (or deny in headless mode). The rules are the
+  same on every OS.
 - **Yolo:** skips prompts, reviewer, and OS sandbox (`PreToolUse` hooks still run).
+
+### Network access
+
+Where the sandbox can block the network, a command is offline unless it was
+explicitly approved: by you, by an "Always for this session" grant, or by the Auto
+reviewer. Commands admitted by the allowlist stay offline. The approval prompt and
+the reviewer are told what approving allows.
+
+`networkOnApproval` defaults to `true`. Set it to `false` in
+`~/.clippi/settings.json` and run `/reload` to keep approved commands offline too.
+It also applies to grants already given in the session.
+
+A persistent shell keeps the network access it had when it started. Approving a
+later `write` never changes it, and that prompt says what the shell can reach.
+
+### Shell sandbox
+
+Applies to `shell` and `persistent_shell` in Ask and Auto modes. `/dream` runs
+without it.
+
+- **macOS (Seatbelt):** writes only to the project folder, memory pages, the
+  session's artifact folder, and temp folders. Network blocked unless approved.
+  Can't read `~/.ssh`, `~/.aws`, or `~/.clippi/auth.json`.
+- **Linux (Landlock):** the same write limits. Blocking the network needs Landlock
+  ABI 4 (Linux 6.7) and covers TCP only, not UDP or Unix sockets. Credential files
+  stay readable. Without Landlock, commands have no file or network limits.
+- **Windows:** no file or network limits, and credential files stay readable.
+  Commands run with most privileges removed, at most 64 processes, no access to
+  the clipboard or other desktop state, and are stopped when Clippi exits. If
+  Windows refuses the reduced-privilege process, the command runs with your normal
+  privileges.
+
+When this machine can't limit writes or the network, Clippi says so once per
+session (on stderr with `-p`).
 
 ## Lifecycle hooks
 

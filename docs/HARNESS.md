@@ -7,10 +7,10 @@ Its minimal model-facing loop (**a shell, editable working context, and a usage
 meter**) draws on [*Freehand: The Bitter Lesson Comes to Agent
 Harnesses*](https://arxiv.org/abs/2612.02442) (Zeng et al., 2026; reference
 Python implementation: [microsoft/FreeHand](https://github.com/microsoft/FreeHand)),
-combined with Clippi's own systems engineering: native OS sandboxing on all
-three platforms, multiplexed persistent shells, SHA-256 cache-preserving context
-files with out-of-band reasoning replay, four wire protocols, and first-class
-Windows support.
+combined with Clippi's own systems engineering: native OS sandboxing (full on
+macOS, partial on Linux, minimal on Windows), multiplexed persistent shells,
+SHA-256 cache-preserving context files with out-of-band reasoning replay, four
+wire protocols, and first-class Windows support.
 
 ## Core harness primitives
 
@@ -83,7 +83,9 @@ that matter a lot for real-world reliability and cost:
    `persistent_shell`, enforcing Seatbelt (`sandbox-exec`) on macOS, Landlock +
    `no_new_privs` on Linux, and restricted tokens + hardened Job Objects on
    Windows requires no per-tool policy duplication (`--permission-mode yolo`
-   bypasses the sandbox for container benchmarks).
+   bypasses the sandbox for container benchmarks). They are not equally strong:
+   Windows limits neither files nor network. See
+   [Shell sandbox](CONFIGURATION.md#shell-sandbox).
 
 ## Release footprint
 

@@ -165,21 +165,32 @@ StrView PlainDenial(Arena* arena, StrView reason) {
   return StrBuf_View(&json);
 }
 
+StrView ChoiceLabel(Arena* arena, StrView label, StrView network) {
+  if (!network.Length) return label;
+  StrBuf text = StrBuf_Make(arena, label.Length + network.Length + 3);
+  StrBuf_Append(&text, label);
+  StrBuf_AppendCStr(&text, ", ");
+  StrBuf_Append(&text, network);
+  return StrBuf_View(&text);
+}
+
 AgentAskResponse Prompt(AgentPermissionEngine* engine, Arena* arena,
-                        StrView action) {
+                        StrView action, StrView network) {
   AgentAskRequest request = {};
   request.Question = action.Length ? action : SVL("Allow this action?");
   request.Category = SVL("Permission");
-  StrView choices[] = {SVL("Allow once"),
-                       SVL("Always for this session"), SVL("Deny")};
+  StrView choices[] = {
+      ChoiceLabel(arena, SVL("Allow once"), network),
+      ChoiceLabel(arena, SVL("Always for this session"), network),
+      SVL("Deny")};
   request.Choices = choices;
   request.ChoiceCount = 3;
   return AgentAskUser_Invoke(engine->AskUser, arena, &request);
 }
 
 void HandleAsk(AgentPermissionEngine* engine, Arena* arena, StrView action,
-               StrView grantKey, AgentPermissionDecision* out) {
-  AgentAskResponse response = Prompt(engine, arena, action);
+               StrView network, StrView grantKey, AgentPermissionDecision* out) {
+  AgentAskResponse response = Prompt(engine, arena, action, network);
   if (response.Status != AgentAskStatus::Answered) {
     out->Block = true;
     out->Reason =
@@ -188,10 +199,14 @@ void HandleAsk(AgentPermissionEngine* engine, Arena* arena, StrView action,
                                : SVL("No user is available to approve this action."));
     return;
   }
-  if (response.ChoiceIndex == 0) return;
+  if (response.ChoiceIndex == 0) {
+    out->Approved = true;
+    return;
+  }
   if (response.ChoiceIndex == 1) {
     ScopedLock lock(&engine->Lock);
-    if (AddGrantLocked(engine, grantKey)) return;
+    out->Approved = AddGrantLocked(engine, grantKey);
+    if (out->Approved) return;
     out->Block = true;
     out->Reason = PlainDenial(
         arena, grantKey.Length
@@ -205,7 +220,7 @@ void HandleAsk(AgentPermissionEngine* engine, Arena* arena, StrView action,
 
 AgentPermissionRequest* AddRequestLocked(
     AgentPermissionEngine* engine, StrView toolName, StrView argumentsJson,
-    StrView grantKey, StrView action, StrView rationale) {
+    StrView grantKey, StrView action, StrView network, StrView rationale) {
   if (engine->Requests.Count >= AGENT_PERMISSION_MAX_REQUESTS) return nullptr;
   AgentPermissionRequest request = {};
   request.Id = DurableId_Generate();
@@ -213,6 +228,7 @@ AgentPermissionRequest* AddRequestLocked(
   request.ArgumentsJson = StrView_Dup(&engine->Run, argumentsJson);
   request.GrantKey = StrView_Dup(&engine->Run, grantKey);
   request.Action = StrView_Dup(&engine->Run, action);
+  request.Network = StrView_Dup(&engine->Run, network);
   request.Rationale =
       StrView_Dup(&engine->Run,
                   StrView_ClampUtf8(rationale, AGENT_PERMISSION_MAX_RATIONALE_BYTES));
@@ -456,6 +472,7 @@ void AgentPermission_Decide(Arena* arena, const AgentPermissionGate* gate,
   request.ToolName = tool->Name;
   request.ActionIncomplete = info.ReviewIncomplete || actionClipped;
   request.Action = StrView_ClampUtf8(info.Action, AGENT_PERMISSION_MAX_ACTION_BYTES);
+  request.Network = info.Network;
   if (!info.GrantKey.Length)
     info.GrantKey = BuildExactKey(arena, tool->Name, args->Json);
   if (info.GrantKey.Length > AGENT_PERMISSION_MAX_KEY_BYTES)
@@ -471,13 +488,17 @@ void AgentPermission_Decide(Arena* arena, const AgentPermissionGate* gate,
       revision = Atomic_LoadI32(&engine->Revision);
       mode = AgentPermissionEngine_GetMode(engine);
       if (mode == AgentPermissionMode::Yolo) return;
-      if (HasGrantLocked(engine, info.GrantKey)) return;
+      if (HasGrantLocked(engine, info.GrantKey)) {
+        out->Approved = true;
+        return;
+      }
       i32 approved =
           FindApprovedRequestLocked(engine, tool->Name, args->Json);
       if (approved >= 0) {
         AgentPermissionRequest* approvedRequest = &engine->Requests.Data[approved];
         if (approvedRequest->Approval == AgentPermissionApproval::Once)
           approvedRequest->Approval = AgentPermissionApproval::Consumed;
+        out->Approved = true;
         return;
       }
       if (mode == AgentPermissionMode::Auto &&
@@ -489,7 +510,7 @@ void AgentPermission_Decide(Arena* arena, const AgentPermissionGate* gate,
     }
 
     if (mode == AgentPermissionMode::Ask) {
-      HandleAsk(engine, arena, displayAction, info.GrantKey, out);
+      HandleAsk(engine, arena, displayAction, info.Network, info.GrantKey, out);
       return;
     }
     if (info.AutoAllow) {
@@ -532,7 +553,10 @@ void AgentPermission_Decide(Arena* arena, const AgentPermissionGate* gate,
             &engine->Cache.Data[cached];
         bool fresh = entry->Revision == revision &&
                      entry->ContextRevision == contextRevision;
-        if (entry->Allow && fresh) return;
+        if (entry->Allow && fresh) {
+          out->Approved = true;
+          return;
+        }
         if (!entry->Allow && entry->RequestIndex < engine->Requests.Count) {
           AgentPermissionRequest* pending =
               &engine->Requests.Data[entry->RequestIndex];
@@ -584,6 +608,7 @@ void AgentPermission_Decide(Arena* arena, const AgentPermissionGate* gate,
     if (reviewOk &&
         reviewed.Decision == AgentPermissionReviewDecision::Allow) {
       CacheLocked(engine, exactKey, true, 0);
+      out->Approved = true;
       return;
     }
 
@@ -602,7 +627,7 @@ void AgentPermission_Decide(Arena* arena, const AgentPermissionGate* gate,
     }
     AgentPermissionRequest* pending =
         AddRequestLocked(engine, tool->Name, args->Json, info.GrantKey,
-                         displayAction, rationale);
+                         displayAction, info.Network, rationale);
     if (!pending) {
       out->Block = true;
       out->Reason =
@@ -627,6 +652,7 @@ bool AgentPermission_ResolveRequest(AgentPermissionEngine* engine, Arena* arena,
   if (!engine || !engine->Initialized || !arena || !outMessage || !error)
     return false;
   StrView action = {};
+  StrView network = {};
   {
     ScopedLock lock(&engine->Lock);
     i32 index = FindRequestLocked(engine, requestId);
@@ -642,13 +668,14 @@ bool AgentPermission_ResolveRequest(AgentPermissionEngine* engine, Arena* arena,
       return false;
     }
     action = StrView_Dup(arena, request->Action);
+    network = StrView_Dup(arena, request->Network);
   }
 
   if (abort && Atomic_LoadI32(abort)) {
     StrBuf_AppendCStr(error, "cancelled before permission could be requested");
     return false;
   }
-  AgentAskResponse response = Prompt(engine, arena, action);
+  AgentAskResponse response = Prompt(engine, arena, action, network);
   if (response.Status != AgentAskStatus::Answered) {
     StrBuf_AppendCStr(
         error, response.Status == AgentAskStatus::Declined
