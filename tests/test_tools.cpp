@@ -1656,6 +1656,30 @@ static void TestProcessMetadata(Arena* a) {
   PersistentShellManager_Destroy(mgr);
 }
 
+static void TestPersistentShellLargeOutput(Arena* a) {
+  PersistentShellManager* mgr = PersistentShellManager_Create();
+  PersistentShellToolContext pctx = {mgr, nullptr};
+  Tool tool = PersistentShellTool(&pctx);
+  ToolResult out = {};
+  StrBuf err = StrBuf_Make(a, 128);
+  StrView cmd =
+      TestUsesPowerShell()
+          ? SVL("{\"action\":\"start\",\"command\":\"[Console]::Out.Write(('0123456789' + "
+                "[Environment]::NewLine) * 30000); Start-Sleep -Seconds 30\","
+                "\"until\":\"never\",\"wait_ms\":20000}")
+          : SVL("{\"action\":\"start\",\"command\":\"yes 0123456789 | head -c 300000; "
+                "sleep 30\",\"until\":\"never\",\"wait_ms\":20000}");
+  CHECK(RunTool(tool, a, cmd, &out, &err));
+  CHECK(out.Content.Count == 1);
+  if (out.Content.Count == 1) {
+    StrView text = out.Content.Data[0].Text;
+    CHECK_ALL(StrView_Contains(text, "trigger: high_water"),
+              StrView_Contains(text, "0123456789"),
+              StrView_Contains(text, "[Showing last "));
+  }
+  PersistentShellManager_Destroy(mgr);
+}
+
 static void TestPersistentShellWaitAndUntil(Arena* a) {
   PersistentShellManager* mgr = PersistentShellManager_Create();
   PersistentShellToolContext pctx = {mgr, nullptr};
@@ -1922,6 +1946,7 @@ void TestTools() {
   TestShellWorkingDirectory(&a);
   TestPersistentShell(&a);
   TestProcessMetadata(&a);
+  TestPersistentShellLargeOutput(&a);
   TestPersistentShellWaitAndUntil(&a);
   TestSpawnIsolation(&a);
   TestShellOverflow(&a);
