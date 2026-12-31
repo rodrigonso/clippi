@@ -3,6 +3,9 @@
 #include "app/extensions.h"
 #include "agent/harness.h"
 
+inline constexpr const char* CONTEXT_TRIMMED_NOTICE =
+    "Older context was trimmed to fit the model's context window.";
+
 struct HarnessEventSink {
   void* User;
   void (*OnEvent)(void* user, const AgentHarnessEvent* ev);

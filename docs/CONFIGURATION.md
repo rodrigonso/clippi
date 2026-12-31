@@ -9,7 +9,7 @@
 | `~/.clippi/trust.json` | Hierarchical project trust decisions (nearest ancestor wins) |
 | `~/.clippi/hooks.json` | External lifecycle hooks |
 | `~/.clippi/models/<provider>.json` | Cached live model catalog |
-| `~/.clippi/sessions/v2/<project-key>/` | JSONL logs, `.lock` sentinels, artifact dirs (`context.json`, `shell-*.log`) |
+| `~/.clippi/sessions/v2/<project-key>/` | JSONL logs, `.lock` sentinels, artifact dirs (`context.json`, `trimmed.jsonl`, `shell-*.log`) |
 
 ## Project context, prompts, and trust
 

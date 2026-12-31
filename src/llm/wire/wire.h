@@ -90,7 +90,8 @@ void WireStream_Init(WireStreamBase* base, Arena* arena, Message* message,
                      StreamSink sink);
 void WireStream_Emit(const WireStreamBase* base, StreamEventKind kind,
                      u32 contentIndex, StrView delta = {});
-void WireStream_SetError(WireStreamBase* base, StrView message);
+void WireStream_SetError(WireStreamBase* base, StrView message,
+                         const JsonValue* event = nullptr);
 JsonValue* WireStream_ParseEvent(WireStreamBase* base, StrView data);
 void WireStream_ResetEvent(WireStreamBase* base);
 WireParseResult WireStream_ToResult(WireStreamBase* base);
@@ -117,7 +118,9 @@ void Wire_WriteCanonicalString(StrBuf* out, Arena* arena, StrView json,
                                StrView fallback);
 u32 Wire_JsonU32(JsonValue* obj, const char* name);
 bool Wire_JsonArrayHasString(JsonValue* values, const char* expected);
-StrView Wire_ExtractHttpError(Arena* arena, i32 status, StrView body);
+bool Wire_IsContextOverflow(const JsonValue* root);
+StrView Wire_ExtractHttpError(Arena* arena, i32 status, StrView body,
+                              bool* outContextOverflow = nullptr);
 StrView Wire_FormatBearer(Arena* arena, StrView token);
 JsonValue* Wire_OpenModelsArray(Arena* arena, StrView responseBody,
                                 const char* arrayKey, ProviderModelList* out);

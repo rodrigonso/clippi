@@ -351,11 +351,11 @@ void Responses_FeedEvent(void* rawState, StrView, StrView data) {
     if (!message.Length)
       message = Json_GetStr(Json_Get(response, "incomplete_details"), "reason");
     b->SawTerminal = true;
-    WireStream_SetError(b, message);
+    WireStream_SetError(b, message, event);
   } else if (Eq(type, "error")) {
     StrView message = Json_GetStr(event, "message");
     if (!message.Length) message = Json_GetStr(Json_Get(event, "error"), "message");
-    WireStream_SetError(b, message);
+    WireStream_SetError(b, message, event);
   }
   WireStream_ResetEvent(b);
 }

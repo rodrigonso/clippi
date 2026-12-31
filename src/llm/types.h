@@ -210,6 +210,7 @@ struct Message {
   StrView Model;
   StrView Provider;
   WireApi Wire;
+  bool ContextOverflow;
 
   StrView ToolCallId;
   StrView ToolName;

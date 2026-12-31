@@ -562,6 +562,38 @@ SessionResult BuildTurnContext(AgentHarness* harness, DurableId head, const Mess
   return SessionResult_Ok();
 }
 
+SessionResult RunTurnWithinContext(AgentHarness* harness, DurableId headId,
+                                   AgentRunState* run, TurnRunResult* out) {
+  for (u32 retryIndex = 0;; retryIndex++) {
+    SessionResult result = RunAssistantTurn(harness, AgentTurnKind::Run, headId, run, out);
+    if (!SessionResult_IsOk(result) || !out->Assistant.ContextOverflow || !run ||
+        !harness->Config.Hooks.OnContextOverflow)
+      return result;
+
+    AgentTurnContext context = {};
+    result = BuildTurnContext(harness, headId, nullptr, {}, run, &context);
+    if (!SessionResult_IsOk(result)) return result;
+    StrView rejection = out->Assistant.ErrorMessage;
+    AgentNextTurnUpdate update = {};
+    result = AgentHook_Failure(
+        harness->Config.Hooks.OnContextOverflow(harness->Config.Hooks.User, &harness->Work,
+                                                &context, retryIndex, &out->Assistant, &update),
+        "context-overflow hook failed");
+    if (!SessionResult_IsOk(result) || !update.HasContext ||
+        retryIndex >= AGENT_CONTEXT_OVERFLOW_RETRIES)
+      return result;
+    result = AgentRunState_Apply(run, &update);
+    if (!SessionResult_IsOk(result)) return result;
+
+    AgentHarness_PublishRetry(harness, AgentHarnessEventKind::TransientRetryStart,
+                              RetryLayer::ContextOverflow, retryIndex + 1,
+                              AGENT_CONTEXT_OVERFLOW_RETRIES, 0, rejection);
+    AgentHarness_PublishRetry(harness, AgentHarnessEventKind::TransientRetryEnd,
+                              RetryLayer::ContextOverflow, retryIndex + 1,
+                              AGENT_CONTEXT_OVERFLOW_RETRIES, 0, rejection);
+  }
+}
+
 bool AskToContinuePastTurnLimit(AgentHarness* harness, u32 turnsUsed) {
   StrBuf question = StrBuf_Make(&harness->Work, 160);
   StrBuf_AppendCStr(&question, "The agent has run ");
@@ -605,8 +637,7 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
 
     AgentHarness_PublishTurnStart(harness, AgentTurnKind::Run);
     TurnRunResult turn = {};
-    SessionResult generated =
-        RunAssistantTurn(harness, AgentTurnKind::Run, *ioHead, run, &turn);
+    SessionResult generated = RunTurnWithinContext(harness, *ioHead, run, &turn);
     if (!SessionResult_IsOk(generated)) {
       bool cancelled = generated.Status == SessionStatus::Cancelled;
       AgentHarness_PublishTurnEnd(harness, AgentTurnKind::Run,

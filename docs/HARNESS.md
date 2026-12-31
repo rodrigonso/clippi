@@ -41,6 +41,16 @@ The transcript stays intact. Subsequent turns reuse the references without a
 summarization request. Under `--no-session`, Clippi removes the handoff files
 when the session closes.
 
+## When the context window overflows
+
+If the provider rejects a request as too long, Clippi trims old context and
+retries, up to three times. It shortens old shell outputs as above, then drops
+the oldest assistant steps with their tool results, then the oldest user
+messages. The latest user message and the last step always stay. The model
+gets a one-line notice that points to the full transcript. The trimmed view is
+saved as `<session>/trimmed.jsonl`, so a resumed session starts from it; the
+session log is never changed. Requests that fit are not touched.
+
 ## What we learned in practice
 
 Building and benchmarking this harness surfaced a few engineering details

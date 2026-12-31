@@ -508,6 +508,42 @@ void TestCodexClientVersionResolutionAndListModels401() {
   ArenaRelease(&a);
 }
 
+void TestContextOverflowReachesTheMessage() {
+  Arena a = ArenaCreate((usize)4 << 20);
+  FakeStreamState st = {};
+  st.Mem = &a;
+  st.Statuses[0] = 400;
+  st.Bodies[0] = SVL(
+      "{\"error\":{\"message\":\"prompt is too long: 500 tokens > 429 maximum\"}}");
+  st.Statuses[1] = 200;
+  st.Bodies[1] = SVL(
+      "data: {\"error\":{\"code\":400,\"message\":\"maximum context length is 8 tokens\"}}\n\n");
+  st.Statuses[2] = 400;
+  st.Bodies[2] = SVL("{\"error\":{\"message\":\"bad request\"}}");
+  HttpRetryDeps deps = {};
+  deps.Transport = FakeStream;
+  deps.TransportUser = &st;
+  LlmClient client = {};
+  LlmClient_Init(&client, nullptr, SVL("http://localhost/v1"), {});
+  client.Api = WireApi::OpenAICompletions;
+  client.Retry.MaxRetries = 0;
+  client.RetryDeps = &deps;
+  Model model = {};
+  model.Id = SVL("m");
+  Message prompt = Message_User(&a, SVL("hi"));
+  LlmContext context = {};
+  context.Messages = &prompt;
+  context.MessageCount = 1;
+  static const bool kExpected[] = {true, true, false};
+  for (bool expected : kExpected) {
+    Message out = {};
+    CHECK(!LlmClient_Stream(&client, &a, &model, &context, nullptr, {}, &out));
+    CHECK_ALL(out.Stop == StopReason::Error, out.ContextOverflow == expected);
+  }
+  CHECK(st.Calls == 3);
+  ArenaRelease(&a);
+}
+
 }
 
 void TestLlmClient() {
@@ -516,5 +552,6 @@ void TestLlmClient() {
   TestSecretsRedactionAndEnvScrub();
   TestCodexDeviceCodeParsers();
   TestLargeImageRequest();
+  TestContextOverflowReachesTheMessage();
   TestCodexClientVersionResolutionAndListModels401();
 }

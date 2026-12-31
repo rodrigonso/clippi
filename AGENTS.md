@@ -125,7 +125,7 @@ provider, and model match the active request, and effort `ultra` is sent as
 - Session logs: `~/.clippi/sessions/v2/<project-key>/<session-id>.jsonl`, with a
   `<session-id>.lock` sentinel that exists only while a writer holds it and a
   `<session-id>/` directory for that session's other artifacts (including
-  `context.json` and `shell-<hex>.log`).
+  `context.json`, `trimmed.jsonl` and `shell-<hex>.log`).
 - Config: `settings.json`, `auth.json`, `trust.json`, and `hooks.json` in
   `~/.clippi`. All config writes go through
   `ConfigFile_WriteAtomic`, which writes a sibling temp file and removes it on

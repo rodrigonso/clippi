@@ -185,8 +185,10 @@ void WireStream_Emit(const WireStreamBase* base, StreamEventKind kind,
   StreamSink_Emit(base->Sink, ev);
 }
 
-void WireStream_SetError(WireStreamBase* base, StrView message) {
+void WireStream_SetError(WireStreamBase* base, StrView message,
+                         const JsonValue* event) {
   base->SawError = true;
+  base->Msg->ContextOverflow = Wire_IsContextOverflow(event);
   base->Stop = StopReason::Error;
   base->Error = StrView_Dup(
       base->Mem,
@@ -577,7 +579,56 @@ bool Wire_ParseOpenAIModels(Arena* arena, WireApi api, StrView providerId,
   return true;
 }
 
-StrView Wire_ExtractHttpError(Arena* arena, i32 status, StrView body) {
+bool Wire_IsContextOverflow(const JsonValue* root) {
+  if (!Json_IsObject(root)) return false;
+  if (const JsonValue* response = Json_Get(root, "response"); Json_IsObject(response))
+    root = response;
+  const JsonValue* error = Json_Get(root, "error");
+  StrView bare = Json_IsString(error) ? error->Str : StrView{};
+  if (!Json_IsObject(error)) error = root;
+  if (Json_GetInt(error, "code", 0) == 429) return false;
+  const JsonValue* metadata = Json_Get(error, "metadata");
+
+  const StrView codes[] = {
+      Json_GetStr(error, "code"), Json_GetStr(error, "type"),
+      Json_GetStr(error, "error_type"), Json_GetStr(root, "error_type"),
+      Json_GetStr(metadata, "error_type"), Json_GetStr(metadata, "provider_code")};
+  for (StrView code : codes)
+    if (StrView_EqCStr(code, "context_length_exceeded") ||
+        StrView_EqCStr(code, "exceed_context_size_error"))
+      return true;
+
+  static const char* const kPhrases[] = {
+      "prompt is too long",
+      "exceed context limit",
+      "exceeds the context window",
+      "maximum context length is",
+      "maximum prompt length is",
+      "exceeds the maximum number of tokens allowed",
+      "exceeds the available context size",
+      "larger than the max context size",
+      "greater than the context length",
+      "loaded with context length of only",
+      "input length exceeds the context length",
+      "exceeds maximum context length",
+      "exceeded max context length",
+      "too large for model with",
+      "longer than the model's context length"};
+  const StrView messages[] = {bare, Json_GetStr(error, "message"),
+                              Json_GetStr(root, "message"), Json_GetStr(root, "detail"),
+                              Json_GetStr(metadata, "raw")};
+  for (StrView message : messages) {
+    // vLLM quotes the context length when only the requested output is too big.
+    if (StrView_Contains(message, "max_tokens") && StrView_Contains(message, "too large"))
+      continue;
+    for (const char* phrase : kPhrases)
+      if (StrView_ContainsInsensitiveAscii(message, SV(phrase))) return true;
+  }
+  return false;
+}
+
+StrView Wire_ExtractHttpError(Arena* arena, i32 status, StrView body,
+                              bool* outContextOverflow) {
   StrBuf out = StrBuf_Make(arena, 256);
   StrBuf_AppendCStr(&out, "HTTP ");
   StrBuf_AppendI64(&out, status);
@@ -590,6 +641,8 @@ StrView Wire_ExtractHttpError(Arena* arena, i32 status, StrView body) {
       root = root->Items[0];
     }
     if (Json_IsObject(root)) {
+      if (outContextOverflow)
+        *outContextOverflow = status != 429 && Wire_IsContextOverflow(root);
       JsonValue* err = Json_Get(root, "error");
       if (Json_IsObject(err)) {
         message = Json_GetStr(err, "message");

@@ -18,8 +18,12 @@ StrView OutcomeName(AgentTurnOutcome outcome) {
 }
 
 StrView RetryLayerName(RetryLayer layer) {
-  return layer == RetryLayer::AssistantTurn ? SVL("assistant_turn")
-                                            : SVL("provider_request");
+  switch (layer) {
+    case RetryLayer::ProviderRequest: return SVL("provider_request");
+    case RetryLayer::AssistantTurn: return SVL("assistant_turn");
+    case RetryLayer::ContextOverflow: return SVL("context_overflow");
+  }
+  return SVL("provider_request");
 }
 
 StrView PermissionReviewOutcomeName(AgentPermissionReviewOutcome outcome) {

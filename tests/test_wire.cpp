@@ -745,6 +745,73 @@ void TestGeminiAdapter() {
   ArenaRelease(&a);
 }
 
+void TestContextOverflowErrors() {
+  Arena a = ArenaCreate((usize)4 << 20);
+  struct HttpCase {
+    i32 Status;
+    const char* Body;
+    bool Overflow;
+  };
+  static const HttpCase kHttp[] = {
+      // OpenAI and Codex
+      {400, "{\"error\":{\"message\":\"Your input exceeds the context window of this model. Please adjust your input and try again.\",\"type\":\"invalid_request_error\",\"param\":\"input\",\"code\":\"context_length_exceeded\"}}", true},
+      // Anthropic
+      {400, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 208310 tokens > 200000 maximum\"}}", true},
+      {400, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"input length and `max_tokens` exceed context limit: 188240 + 21333 > 200000\"}}", true},
+      // Gemini
+      {400, "[{\"error\":{\"code\":400,\"message\":\"The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).\",\"status\":\"INVALID_ARGUMENT\"}}]", true},
+      // OpenRouter
+      {400, "{\"error\":{\"code\":400,\"message\":\"This endpoint's maximum context length is 131072 tokens. However, you requested about 140000 tokens\"}}", true},
+      {400, "{\"error\":{\"code\":400,\"message\":\"Provider returned error\",\"metadata\":{\"error_type\":\"context_length_exceeded\"}}}", true},
+      // llama.cpp, Ollama, LM Studio
+      {400, "{\"error\":{\"code\":400,\"message\":\"request (9000 tokens) exceeds the available context size (4096 tokens), try increasing it\",\"type\":\"exceed_context_size_error\"}}", true},
+      {400, "{\"error\":{\"message\":\"the input length exceeds the context length\",\"type\":\"invalid_request_error\"}}", true},
+      {400, "{\"error\":\"The number of tokens to keep from the initial prompt is greater than the context length.\"}", true},
+
+      {429, "{\"error\":{\"message\":\"Rate limit reached: prompt is too long for your tokens per min\",\"code\":\"rate_limit_exceeded\"}}", false},
+      {413, "{\"error\":{\"message\":\"Request too large for model `m` on tokens per minute (TPM): Limit 6000, Requested 9000\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}", false},
+      {400, "{\"error\":{\"message\":\"max_tokens is too large: 50000. This model's maximum context length is 32768 tokens and your request has 12 input tokens\"}}", false},
+      {400, "{\"error\":{\"message\":\"max_tokens: 64000 > 32000, which is the maximum allowed number of output tokens\"}}", false},
+      {400, "{\"error\":{\"code\":400,\"message\":\"Too long\",\"metadata\":{\"error_type\":\"string_too_long\"}}}", false},
+      {413, "{\"type\":\"error\",\"error\":{\"type\":\"request_too_large\",\"message\":\"Request exceeds the maximum size\"}}", false},
+      {400, "{\"error\":{\"message\":\"Invalid schema for function 'shell'\",\"type\":\"invalid_request_error\"},\"input\":\"prompt is too long\"}", false},
+      {502, "<html>maximum context length is</html>", false},
+  };
+  for (const HttpCase& test : kHttp) {
+    bool overflow = false;
+    Wire_ExtractHttpError(&a, test.Status, SV(test.Body), &overflow);
+    CHECK(overflow == test.Overflow);
+  }
+
+  struct StreamCase {
+    WireApi Api;
+    const char* Sse;
+    bool Overflow;
+  };
+  static const StreamCase kStreams[] = {
+      {WireApi::OpenAIResponses, "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Your input exceeds the context window of this model.\"}}}\n\n", true},
+      {WireApi::OpenAIResponses, "event: error\ndata: {\"type\":\"error\",\"code\":\"context_length_exceeded\",\"message\":\"too much input\"}\n\n", true},
+      {WireApi::OpenAIResponses, "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"Rate limit reached\"}}}\n\n", false},
+      {WireApi::OpenAICompletions, "data: {\"error\":{\"code\":400,\"message\":\"This model's maximum context length is 8192 tokens.\"}}\n\n", true},
+      {WireApi::OpenAICompletions, "data: {\"error\":{\"code\":429,\"message\":\"slow down\"}}\n\n", false},
+      {WireApi::AnthropicMessages, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 9 tokens > 8 maximum\"}}\n\n", true},
+      {WireApi::AnthropicMessages, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"model_context_window_exceeded\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", true},
+      {WireApi::AnthropicMessages, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n", false},
+      {WireApi::GoogleGemini, "data: {\"error\":{\"code\":400,\"message\":\"The input token count (9) exceeds the maximum number of tokens allowed (8).\",\"status\":\"INVALID_ARGUMENT\"}}\n\n", true},
+      {WireApi::GoogleGemini, "data: {\"error\":{\"code\":429,\"message\":\"Resource exhausted\",\"status\":\"RESOURCE_EXHAUSTED\"}}\n\n", false},
+  };
+  for (const StreamCase& test : kStreams) {
+    Model model = {};
+    model.Id = SVL("m");
+    Message out = Message_AssistantEmpty(&a);
+    WireStreamParser wp = Wire_GetAdapter(test.Api)->BeginStream(&a, &model, &out, {});
+    FeedWireSse(&a, &wp, SV(test.Sse), 64);
+    WireParseResult result = wp.Finish(wp.State);
+    CHECK_ALL(result.SawError, out.ContextOverflow == test.Overflow);
+  }
+  ArenaRelease(&a);
+}
+
 }
 
 void TestWire() {
@@ -753,4 +820,5 @@ void TestWire() {
   TestCompletionsAdapter();
   TestAnthropicAdapter();
   TestGeminiAdapter();
+  TestContextOverflowErrors();
 }

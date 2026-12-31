@@ -45,6 +45,8 @@ struct AgentNextTurnUpdate {
   ModelRequestProfile Profile;
 };
 
+constexpr u32 AGENT_CONTEXT_OVERFLOW_RETRIES = 3;
+
 struct AgentHarnessHooks {
   void* User;
 
@@ -65,6 +67,12 @@ struct AgentHarnessHooks {
                                  AgentTurnKind turn,
                                  u32 attemptIndex,
                                  Message* ioAssistant);
+  // The provider rejected the request as larger than the context window. Setting
+  // out->HasContext retries with that context; otherwise the turn fails with ioAssistant.
+  SessionResult (*OnContextOverflow)(void* user, Arena* arena,
+                                     const AgentTurnContext* context,
+                                     u32 retryIndex, Message* ioAssistant,
+                                     AgentNextTurnUpdate* out);
   SessionResult (*RewriteToolArguments)(void* user, Arena* arena,
                                         StrView toolName,
                                         StrView* ioArgumentsJson);

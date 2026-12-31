@@ -254,7 +254,8 @@ bool RunStreamAttempt(const LlmClient* client, const WireAdapter* adapter,
 
   StrView msg = httpRes.Error;
   if (httpRes.Status > 0) {
-    StrView extracted = Wire_ExtractHttpError(&scratch, httpRes.Status, httpRes.Body);
+    StrView extracted = Wire_ExtractHttpError(&scratch, httpRes.Status, httpRes.Body,
+                                              &out->ContextOverflow);
     if (extracted.Length) msg = extracted;
   }
   *outErr = StrView_Dup(outArena, msg.Length ? msg : SVL("HTTP request failed"));

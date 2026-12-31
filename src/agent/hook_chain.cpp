@@ -51,6 +51,13 @@ SessionResult AfterProvider(void* user, Arena* arena, AgentTurnKind turn,
                   attemptIndex, ioAssistant);
 }
 
+SessionResult OnContextOverflow(void* user, Arena* arena,
+                                const AgentTurnContext* context, u32 retryIndex,
+                                Message* ioAssistant, AgentNextTurnUpdate* out) {
+  return Pipeline(user, &AgentHarnessHooks::OnContextOverflow, arena, context,
+                  retryIndex, ioAssistant, out);
+}
+
 SessionResult RewriteToolArguments(void* user, Arena* arena, StrView toolName,
                                    StrView* ioArgumentsJson) {
   return Pipeline(user, &AgentHarnessHooks::RewriteToolArguments, arena, toolName,
@@ -172,6 +179,8 @@ AgentHarnessHooks AgentHookChain_Compose(AgentHookChain* chain) {
     composed.BeforeProvider = BeforeProvider;
   if (AnyLink(chain, &AgentHarnessHooks::AfterProvider))
     composed.AfterProvider = AfterProvider;
+  if (AnyLink(chain, &AgentHarnessHooks::OnContextOverflow))
+    composed.OnContextOverflow = OnContextOverflow;
   if (AnyLink(chain, &AgentHarnessHooks::RewriteToolArguments))
     composed.RewriteToolArguments = RewriteToolArguments;
   if (AnyLink(chain, &AgentHarnessHooks::BeforeTool)) composed.BeforeTool = BeforeTool;

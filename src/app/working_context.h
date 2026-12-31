@@ -24,6 +24,7 @@ struct WorkingContextExtension {
   const bool* HandoffEnabled;
   StrView ContextPath;
   StrView WorkingDirectory;
+  StrView TranscriptPath;
   bool OwnedTempPath;
   Array<StrView> TempOutputs;
 
@@ -34,6 +35,8 @@ struct WorkingContextExtension {
   bool RunHasActiveContext;
   u32 OverrideDurableCount;
   Array<Message> ActiveOverride;
+  bool Trimmed;
+  bool RestorePending;
 
   Array<Message> LastSentMessages;
 
