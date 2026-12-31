@@ -153,6 +153,14 @@ CliParseStatus Cli_ParseArgs(Arena* arena, int argc, char** argv,
     if (argc == 2) return CliParseStatus::Upgrade;
     return FailMsg(error, "usage: clippi upgrade [--version X.Y.Z]");
   }
+  if (argc > 1 && strcmp(argv[1], "models") == 0) {
+    if (argc == 3 && strcmp(argv[2], "sync") == 0) return CliParseStatus::ModelsSync;
+    if (argc > 2 && strcmp(argv[2], "sync") != 0) {
+      return FailQuoted(error, "error: unknown models command '", argv[2],
+                        "' (usage: clippi models sync)");
+    }
+    return FailMsg(error, "usage: clippi models sync");
+  }
 
   for (int i = 1; i < argc; i++) {
     const char* arg = argv[i];

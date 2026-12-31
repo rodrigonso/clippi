@@ -14,6 +14,7 @@ enum class CliParseStatus : u8 {
   Help,
   Version,
   Upgrade,
+  ModelsSync,
   Error,
 };
 

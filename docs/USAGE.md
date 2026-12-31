@@ -22,7 +22,13 @@ clippi --approve | --no-approve             # one-run project trust override
 clippi --no-memory | --dream                # disable memory or run consolidation
 clippi --trajectory PATH                    # write incremental ATIF v1.6 trajectory JSON
 clippi --logout PROVIDER | upgrade          # remove credentials or self-update
+clippi models sync                          # download model limits from models.dev
 ```
+
+`models sync` tells Clippi the context window, output limit, effort levels, and
+image support of models it doesn't have built in. It needs no API key and runs
+only when you ask; run it again to refresh. If the download fails or isn't a valid
+catalog, the previous one is kept.
 
 Set `CLIPPI_PRINT_MEM=1` to print peak RSS on exit. Honors `NO_COLOR`.
 

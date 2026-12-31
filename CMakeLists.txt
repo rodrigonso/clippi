@@ -209,6 +209,7 @@ if(CLIPPI_BUILD_CLI)
     src/app/hook_runner.cpp
     src/app/memory.cpp
     src/app/memory_commands.cpp
+    src/app/models_sync.cpp
     src/app/plain_select.cpp
     src/app/permission_reviewer.cpp
     src/app/project_trust.cpp

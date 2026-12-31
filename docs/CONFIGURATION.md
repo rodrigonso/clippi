@@ -9,6 +9,7 @@
 | `~/.clippi/trust.json` | Hierarchical project trust decisions (nearest ancestor wins) |
 | `~/.clippi/hooks.json` | External lifecycle hooks |
 | `~/.clippi/models/<provider>.json` | Cached live model catalog |
+| `~/.clippi/models/catalog.json` | models.dev data from `clippi models sync`. Only adds models to built-in hosted providers; it can't change providers or built-in models. Safe to delete |
 | `~/.clippi/sessions/v2/<project-key>/` | JSONL logs, `.lock` sentinels, artifact dirs (`context.json`, `trimmed.jsonl`, `shell-*.log`) |
 
 ## Project context, prompts, and trust

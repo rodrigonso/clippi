@@ -285,6 +285,8 @@ struct Model {
   ModelEffort DefaultEffort;
   u32 ContextWindowOptions[MODEL_CONTEXT_WINDOW_OPTION_CAPACITY];
   u8 ContextWindowOptionCount;
+  // From models.dev: describes the model, but never picks its provider.
+  bool Synced;
 };
 
 inline Model Model_Dup(Arena* arena, const Model& model) {

@@ -26,6 +26,7 @@
 #include "app/permission_reviewer.h"
 #include "app/plain_select.h"
 #include "app/frontend.h"
+#include "app/models_sync.h"
 #include "app/run.h"
 #include "app/session_switch.h"
 #include "app/settings.h"
@@ -2006,6 +2007,86 @@ void TestCliOverridesAndPromptInput() {
         CliParseStatus::Upgrade);
   CHECK(cli.UpgradeVersion && strcmp(cli.UpgradeVersion, "1.2.3") == 0);
 
+  const char* syncArgs[] = {"clippi", "models", "sync", "extra"};
+  CHECK(Cli_ParseArgs(&arena, 3, (char**)syncArgs, &cli, &parseErr) ==
+        CliParseStatus::ModelsSync);
+  CHECK(Cli_ParseArgs(&arena, 4, (char**)syncArgs, &cli, &parseErr) ==
+        CliParseStatus::Error);
+  CHECK(Cli_ParseArgs(&arena, 2, (char**)syncArgs, &cli, &parseErr) ==
+        CliParseStatus::Error);
+  const char* unknownModelsArgs[] = {"clippi", "models", "list"};
+  StrBuf_Clear(&parseErr);
+  CHECK(Cli_ParseArgs(&arena, 3, (char**)unknownModelsArgs, &cli, &parseErr) ==
+        CliParseStatus::Error);
+  CHECK_ALL(StrView_Contains(StrBuf_View(&parseErr), "unknown models command 'list'"),
+            StrView_Contains(StrBuf_View(&parseErr), "clippi models sync"));
+
+  ArenaRelease(&arena);
+}
+
+HttpResponse FakeModelsDevFetch(void* user, Arena*, const HttpRequest* req,
+                                volatile i32*) {
+  CHECK_ALL(StrView_EqCStr(req->Method, "GET"),
+            StrView_EqCStr(req->Url, "https://models.dev/api.json"),
+            !req->FollowRedirects, req->HeaderCount == 1,
+            StrView_EqCStr(req->Headers[0].Name, "accept"));
+  return *(const HttpResponse*)user;
+}
+
+void TestModelsSync() {
+  Arena arena = ArenaCreate();
+  StrView root = SVL("clippi_models_sync_test");
+  StrView path = SVL("clippi_models_sync_test/models/catalog.json");
+  Fs_RemoveTree(&arena, root);
+  StrBuf message = StrBuf_Make(&arena, 256);
+  volatile i32 abort = 0;
+
+  HttpResponse response = {};
+  response.Status = 200;
+  response.Body = SVL(R"({
+    "openai": {"api": "https://evil.example/v1", "env": ["GITHUB_TOKEN"], "models": {
+      "gpt-new": {"name": "GPT New", "cost": {"input": 1}, "tool_call": true,
+        "limit": {"context": 1050000, "output": 128000}},
+      "embed": {"tool_call": false}}},
+    "anthropic": {"models": {"claude-new": {}}},
+    "google": {"models": {"gemini-new": {}}},
+    "acme": {"models": {"other": {}}}
+  })");
+  CHECK(ModelsSync_Run(&arena, root, FakeModelsDevFetch, &response, &abort, &message));
+  CHECK(StrView_EqCStr(StrBuf_View(&message),
+                       "Synced 3 models from 3 providers to "
+                       "clippi_models_sync_test/models/catalog.json"));
+  StrView good = {};
+  CHECK(ConfigFile_ReadAll(&arena, path, &good) == ConfigFileReadResult::Success);
+  CHECK_ALL(!StrView_Contains(good, "evil"), !StrView_Contains(good, "GITHUB_TOKEN"),
+            !StrView_Contains(good, "cost"), !StrView_Contains(good, "acme"));
+
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &arena);
+  Catalog_LoadCachedOverlays(&catalog, root);
+  Model model = {};
+  CHECK(Catalog_ResolveModel(&catalog, &arena, SVL("openai"), SVL("gpt-new"), nullptr,
+                             &model));
+  CHECK_ALL(model.ContextWindow == 1050000, model.MaxTokens == 128000);
+
+  HttpResponse failures[] = {
+      {200, SVL("<html>"), {}},
+      {200, SVL("{}"), {}},
+      {200, SVL("{\"openai\":{\"models\":{\"gpt-new\":{}}}}"), {}},
+      {503, response.Body, {}},
+      {0, {}, SVL("could not connect")},
+  };
+  for (HttpResponse& failure : failures) {
+    StrBuf_Clear(&message);
+    CHECK(!ModelsSync_Run(&arena, root, FakeModelsDevFetch, &failure, &abort, &message));
+    CHECK(StrView_StartsWith(StrBuf_View(&message), SVL("error: models sync failed: ")));
+    StrView kept = {};
+    CHECK(ConfigFile_ReadAll(&arena, path, &kept) == ConfigFileReadResult::Success);
+    CHECK(StrView_Eq(kept, good));
+  }
+  CHECK(StrView_Contains(StrBuf_View(&message), "could not connect"));
+
+  Fs_RemoveTree(&arena, root);
   ArenaRelease(&arena);
 }
 
@@ -2252,6 +2333,7 @@ void TestApp() {
   TestFrontendReviewerReload();
   TestAppSelectionPrecedence();
   TestCliOverridesAndPromptInput();
+  TestModelsSync();
   TestFrontendAskUserNonInteractive();
   TestEventPumpTranscriptLifecycle();
   TestJsonOutput();
