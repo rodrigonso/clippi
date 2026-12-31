@@ -298,17 +298,18 @@ void Frontend_WarnSandbox(Frontend* rt) {
                StrView_EqCStr(config.Tools[i].Name, "persistent_shell");
   if (!hasShell) return;
   session->SandboxWarned = true;
-  StrView warning = Exec_SandboxWarning();
-  if (!warning.Length) return;
-  if (!rt->TuiView) {
+  Arena scratch = ArenaCreate();
+  ExecSandbox sandbox;
+  ShellSandbox_Resolve(&scratch, &session->Shell, false, &sandbox);
+  StrView warning = Exec_SandboxWarning(&scratch, &sandbox);
+  if (warning.Length && !rt->TuiView) {
     fprintf(stderr, "warning: %.*s\n", (int)warning.Length, warning.Data);
-    return;
+  } else if (warning.Length) {
+    StrBuf message = StrBuf_Make(&scratch, warning.Length + 9);
+    StrBuf_AppendCStr(&message, "warning: ");
+    StrBuf_Append(&message, warning);
+    Tui_CommandNotice(rt->TuiView, StrBuf_View(&message));
   }
-  Arena scratch = ArenaCreate((usize)4 << 10);
-  StrBuf message = StrBuf_Make(&scratch, warning.Length + 9);
-  StrBuf_AppendCStr(&message, "warning: ");
-  StrBuf_Append(&message, warning);
-  Tui_CommandNotice(rt->TuiView, StrBuf_View(&message));
   ArenaRelease(&scratch);
 }
 

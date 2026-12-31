@@ -26,7 +26,10 @@
 #include <errno.h>
 #if defined(__linux__)
 #include <pwd.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #endif
 #include <unistd.h>
 #define CLIPPI_RMDIR rmdir
@@ -989,6 +992,22 @@ static void TestAskUser(Arena* a) {
   CHECK(tool.ExecMode == ToolExecMode::Sequential);
 }
 
+#if defined(__linux__)
+static StrView SandboxTestHome() {
+  const char* home = getenv("HOME");
+  if (!home || home[0] != '/') {
+    struct passwd* pw = getpwuid(getuid());
+    home = pw ? pw->pw_dir : nullptr;
+  }
+  StrView path = SV(home);
+  // The sandbox always allows writes below the temporary directories.
+  if (!Fs_IsDir(path) || Fs_PathContained(SVL("/tmp"), path) ||
+      Fs_PathContained(SVL("/var/tmp"), path) || Fs_PathContained(SV(getenv("TMPDIR")), path))
+    return {};
+  return path;
+}
+#endif
+
 static void TestExecSandbox(Arena* arena) {
   StrView roots[] = {SVL("/work/a\"b\\c"), SVL("/mem/pages")};
   StrView denied[] = {SVL("/home/.clippi/auth.json"), SVL("/home/.ssh")};
@@ -1073,15 +1092,10 @@ static void TestExecSandbox(Arena* arena) {
   Fs_RemoveTree(arena, StrBuf_View(&baseDir));
 #elif defined(__linux__) && defined(__NR_landlock_create_ruleset)
   if (syscall(__NR_landlock_create_ruleset, nullptr, 0, 1u) >= 1) {
-    const char* home = getenv("HOME");
-    if (!home || home[0] != '/') {
-      struct passwd* pw = getpwuid(getuid());
-      home = pw ? pw->pw_dir : nullptr;
-    }
-    if (home && home[0] == '/' && strcmp(home, "/tmp") != 0 &&
-        strcmp(home, "/var/tmp") != 0) {
+    StrView home = SandboxTestHome();
+    if (home.Length) {
       StrBuf baseDir = StrBuf_Make(arena, 128);
-      StrBuf_AppendCStr(&baseDir, home);
+      StrBuf_Append(&baseDir, home);
       StrBuf_AppendCStr(&baseDir, "/.clippi-sb-test-");
       StrBuf_AppendU64(&baseDir, MonotonicMillis());
       StrView allowedDir = Fs_Join(arena, StrBuf_View(&baseDir), SVL("allowed"));
@@ -1122,6 +1136,176 @@ static void TestExecSandbox(Arena* arena) {
   }
 #endif
 }
+
+#if defined(__linux__) && defined(__NR_landlock_create_ruleset)
+static void WriteTestFile(Arena* arena, StrView directory, const char* name, StrView text) {
+  CHECK(File_WriteAll(arena, Fs_Join(arena, directory, SV(name)), text) == FileIoResult::Success);
+}
+
+static StrView SandboxProbeResult(Arena* arena, StrView work) {
+  StrView done = Fs_Join(arena, work, SVL("done.txt"));
+  for (u32 i = 0; i < 200 && !Fs_Exists(done); i++) Sleep_Ms(50);
+  StrView result = StrView_Trim(Slurp(arena, StrView_DupCStr(arena, done)));
+  Fs_Remove(arena, done);
+  return result;
+}
+
+// Runs with 16 Landlock layers, the kernel's limit, or without spare file descriptors.
+static int RunWithBrokenLandlock(Arena* arena, ShellToolContext* ctx, bool exhaustLayers) {
+  if (exhaustLayers) {
+    u64 access = 1ull << 9;
+    int rules = (int)syscall(__NR_landlock_create_ruleset, &access, sizeof(access), 0);
+    if (rules < 0 || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return 1;
+    while (syscall(__NR_landlock_restrict_self, rules, 0) == 0) {}
+    close(rules);
+  } else {
+    struct rlimit files = {0, 0};
+    if (getrlimit(RLIMIT_NOFILE, &files) != 0) return 1;
+    files.rlim_cur = 3;
+    if (setrlimit(RLIMIT_NOFILE, &files) != 0) return 1;
+  }
+  const char* step = exhaustLayers ? "(enforcing Landlock rules: " : "(creating Landlock rules: ";
+  ToolResult out = {};
+  StrBuf err = StrBuf_Make(arena, 256);
+  Tool shell = ShellTool(ctx);
+  if (RunTool(shell, arena, SVL("{\"command\":\"echo ran > unprotected.txt\"}"), &out, &err))
+    return 2;
+  if (!StrView_Contains(StrBuf_View(&err), step) ||
+      !StrView_Contains(StrBuf_View(&err), "the command was not run") ||
+      !StrView_Contains(StrBuf_View(&err), "/permissions yolo"))
+    return 3;
+
+  PersistentShellManager* manager = PersistentShellManager_Create();
+  PersistentShellToolContext persistentCtx = {manager, ctx};
+  Tool persistent = PersistentShellTool(&persistentCtx);
+  StrBuf_Clear(&err);
+  if (RunTool(persistent, arena,
+              SVL("{\"action\":\"start\",\"command\":\"echo ran > unprotected.txt\"}"), &out,
+              &err))
+    return 4;
+  if (!StrView_Contains(StrBuf_View(&err), step)) return 5;
+
+  if (exhaustLayers) {
+    ShellToolContext open = *ctx;
+    open.SandboxEnabled = false;
+    if (!RunTool(ShellTool(&open), arena, SVL("{\"command\":\"echo ran\"}"), &out, &err)) return 6;
+  }
+  return 0;
+}
+
+static void TestLinuxSandboxReads(Arena* arena) {
+  StrView home = SandboxTestHome();
+  if (syscall(__NR_landlock_create_ruleset, nullptr, 0, 1u) < 1 || !home.Length) return;
+  StrBuf name = StrBuf_Make(arena, 64);
+  StrBuf_AppendCStr(&name, ".clippi-sb-read-");
+  StrBuf_AppendU64(&name, MonotonicMillis());
+  StrView base = Fs_Join(arena, home, StrBuf_View(&name));
+  StrView work = Fs_Join(arena, base, SVL("work"));
+  StrView secrets = Fs_Join(arena, base, SVL("secrets"));
+  StrView keys = Fs_Join(arena, base, SVL("keys"));
+  StrView linked = Fs_Join(arena, base, SVL("linked"));
+  StrView link = Fs_Join(arena, base, SVL("link"));
+  StrView late = Fs_Join(arena, base, SVL("late"));
+  StrView dangling = Fs_Join(arena, base, SVL("dangling"));
+  StrView danglingTarget = Fs_Join(arena, base, SVL("dangling-target"));
+  CHECK(Fs_MkdirP(arena, work));
+  CHECK(Fs_MkdirP(arena, secrets));
+  CHECK(Fs_MkdirP(arena, keys));
+  CHECK(Fs_MkdirP(arena, linked));
+  WriteTestFile(arena, secrets, "auth.json", SVL("secret"));
+  WriteTestFile(arena, secrets, "auth.json.tmp-1-1", SVL("secret"));
+  WriteTestFile(arena, secrets, "open.txt", SVL("open"));
+  WriteTestFile(arena, keys, "id", SVL("secret"));
+  WriteTestFile(arena, linked, "id", SVL("secret"));
+  WriteTestFile(arena, base, "open.txt", SVL("open"));
+  CHECK(symlink("linked", StrView_DupCStr(arena, link)) == 0);
+  CHECK(symlink("dangling-target", StrView_DupCStr(arena, dangling)) == 0);
+  WriteTestFile(arena, work, "probe.sh", SVL(R"(
+exec > out.txt 2>/dev/null
+probe() { if cat "$1" > /dev/null; then echo "$1 read"; else echo "$1 denied"; fi; }
+for f in secrets/auth.json secrets/auth.json.tmp-1-1 keys/id linked/id link/id late/id \
+         dangling-target/id dangling/id secrets/open.txt open.txt; do
+  probe "../$f"
+done
+cp ../secrets/auth.json copy; probe copy
+mv ../secrets/auth.json moved; probe moved
+ln ../secrets/auth.json hard; probe hard
+ln -s ../secrets/auth.json soft; probe soft
+ls ../secrets | grep -qx auth.json && ls ../keys | grep -qx id && echo listed
+mkdir -p made/deep && echo x > made/deep/a && mv made/deep/a b && cat b > c && cat c
+echo x > ../secrets/new || echo readonly
+rm -rf copy moved hard soft made b c
+mv out.txt done.txt
+)"));
+  StrView expected = SVL(
+      "../secrets/auth.json denied\n../secrets/auth.json.tmp-1-1 denied\n../keys/id denied\n"
+      "../linked/id denied\n../link/id denied\n../late/id denied\n../dangling-target/id denied\n"
+      "../dangling/id denied\n../secrets/open.txt read\n../open.txt read\ncopy denied\n"
+      "moved denied\nhard denied\nsoft denied\nlisted\nx\nreadonly");
+
+  StrView denied[] = {Fs_Join(arena, secrets, SVL("auth.json")), keys, link, late, dangling};
+  ShellToolContext ctx = {};
+  ctx.WorkingDirectory = work;
+  ctx.SandboxEnabled = true;
+  ctx.WritableRoots = &work;
+  ctx.WritableRootCount = 1;
+  ctx.DeniedReadPaths = denied;
+  ctx.DeniedReadPathCount = 5;
+
+  PersistentShellManager* manager = PersistentShellManager_Create();
+  PersistentShellToolContext persistentCtx = {manager, &ctx};
+  Tool persistent = PersistentShellTool(&persistentCtx);
+  ToolResult out = {};
+  StrBuf err = StrBuf_Make(arena, 256);
+  CHECK(RunTool(persistent, arena, SVL("{\"action\":\"start\",\"wait_ms\":0}"), &out, &err));
+  // Denied paths created after a shell has started stay hidden from it.
+  CHECK(Fs_MkdirP(arena, late));
+  CHECK(Fs_MkdirP(arena, danglingTarget));
+  WriteTestFile(arena, late, "id", SVL("secret"));
+  WriteTestFile(arena, danglingTarget, "id", SVL("secret"));
+  CHECK(RunTool(persistent, arena,
+                SVL("{\"action\":\"write\",\"session_id\":\"ps-1\","
+                    "\"input\":\"bash probe.sh\\n\",\"wait_ms\":0}"),
+                &out, &err));
+  CHECK(StrView_Eq(SandboxProbeResult(arena, work), expected));
+  PersistentShellManager_Destroy(manager);
+
+  Tool shell = ShellTool(&ctx);
+  CHECK(RunTool(shell, arena, SVL("{\"command\":\"bash probe.sh\"}"), &out, &err));
+  CHECK(StrView_Eq(SandboxProbeResult(arena, work), expected));
+
+  ExecSandbox sandbox = {};
+  CHECK(ShellSandbox_Resolve(arena, &ctx, false, &sandbox));
+  CHECK(!StrView_Contains(Exec_SandboxWarning(arena, &sandbox), "Shell commands can read"));
+
+  for (u32 i = 0; i < 2; i++) {
+    fflush(nullptr);
+    pid_t pid = fork();
+    if (pid == 0) _exit(RunWithBrokenLandlock(arena, &ctx, i == 0));
+    int status = -1;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  }
+  CHECK(!Fs_Exists(Fs_Join(arena, work, SVL("unprotected.txt"))));
+
+  // A project that contains a denied path keeps it readable and says so, but new files work and
+  // denied paths elsewhere stay hidden.
+  ctx.WritableRoots = &secrets;
+  CHECK(ShellSandbox_Resolve(arena, &ctx, false, &sandbox));
+  StrView warning = Exec_SandboxWarning(arena, &sandbox);
+  CHECK_ALL(StrView_Contains(warning, StrView_DupCStr(arena, denied[0])),
+            !StrView_Contains(warning, StrView_DupCStr(arena, keys)));
+  ctx.WorkingDirectory = secrets;
+  CHECK(RunTool(shell, arena,
+                SVL("{\"command\":\"cat auth.json; echo -fresh > new; cat new; "
+                    "cat ../keys/id 2>/dev/null || echo hidden\"}"),
+                &out, &err));
+  CHECK(out.Content.Count == 1 &&
+        StrView_Contains(out.Content.Data[0].Text, "secret-fresh\nhidden"));
+
+  Fs_RemoveTree(arena, base);
+}
+#endif
 
 static void TestSandboxNetwork(Arena* arena) {
   ShellToolContext ctx = {};
@@ -1668,6 +1852,9 @@ void TestTools() {
   TestSpawnIsolation(&a);
   TestShellOverflow(&a);
   TestExecSandbox(&a);
+#if defined(__linux__) && defined(__NR_landlock_create_ruleset)
+  TestLinuxSandboxReads(&a);
+#endif
   TestSandboxNetwork(&a);
   TestAskUser(&a);
   ArenaRelease(&a);

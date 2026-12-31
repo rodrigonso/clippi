@@ -114,16 +114,42 @@ without it.
   session's artifact folder, and temp folders. Network blocked unless approved.
   Can't read `~/.ssh`, `~/.aws`, or `~/.clippi/auth.json`.
 - **Linux (Landlock):** the same write limits. Blocking the network needs Landlock
-  ABI 4 (Linux 6.7) and covers TCP only, not UDP or Unix sockets. Credential files
-  stay readable. Without Landlock, commands have no file or network limits.
+  ABI 4 (Linux 6.7) and covers TCP only, not UDP or Unix sockets. Can't read the
+  same credential files, with the exceptions below. Without Landlock, commands have
+  no file or network limits. If Landlock is there but its rules can't be applied,
+  the command is refused with an error instead of running unprotected.
 - **Windows:** no file or network limits, and credential files stay readable.
   Commands run with most privileges removed, at most 64 processes, no access to
   the clipboard or other desktop state, and are stopped when Clippi exits. If
   Windows refuses the reduced-privilege process, the command runs with your normal
   privileges.
 
-When this machine can't limit writes or the network, Clippi says so once per
-session (on stderr with `-p`).
+When this machine can't limit writes or the network, or can't hide a credential
+file, Clippi says so once per session (on stderr with `-p`).
+
+On macOS and Linux, Git over SSH can't use the keys, config, or known hosts in
+`~/.ssh` from a sandboxed command, even an approved one. Use HTTPS remotes or yolo
+mode.
+
+#### Credential files on Linux
+
+Landlock can only allow access, so Clippi allows each neighbour of a credential
+file instead of the folder around it. This leaves some limits:
+
+- Credential files stay readable when a folder that commands can write to contains
+  them, such as your home folder opened as the project. The same goes for files on
+  a drive that Landlock can't follow (9p, including WSL's `/mnt/c`, SMB, and
+  VirtualBox shares). The session warning names them.
+- File names and sizes inside `~/.ssh` and `~/.aws` are visible. Contents are not.
+- A symlink inside `~/.ssh` or `~/.aws` doesn't protect the file it points to, and
+  a hard link made earlier elsewhere stays readable.
+- If something outside the sandbox adds or replaces a file directly in your home
+  folder or `~/.clippi`, a persistent shell that is already running can't read it.
+  Start a new one. `shell` picks up changes on every command.
+- Programs outside the sandbox that a command can reach, such as Docker, can still
+  read these files.
+- Each command takes slightly longer to start: about 8 ms per 1,000 entries
+  directly in your home folder.
 
 ## Lifecycle hooks
 

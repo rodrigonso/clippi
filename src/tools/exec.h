@@ -24,7 +24,7 @@ struct ExecSandbox {
 
 StrView Exec_BuildMacOSSandboxProfile(Arena* arena, const ExecSandbox* sandbox);
 bool Exec_SandboxLimitsNetwork();
-StrView Exec_SandboxWarning();
+StrView Exec_SandboxWarning(Arena* arena, const ExecSandbox* sandbox);
 bool Exec_UsesPowerShell();
 StrView Exec_ShellLabel();
 

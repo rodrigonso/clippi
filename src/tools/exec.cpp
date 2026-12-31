@@ -679,7 +679,7 @@ static bool Exec_CanStartRestricted() {
 
 bool Exec_SandboxLimitsNetwork() { return false; }
 
-StrView Exec_SandboxWarning() {
+StrView Exec_SandboxWarning(Arena*, const ExecSandbox*) {
   return Exec_CanStartRestricted()
              ? SVL("Shell commands have no file or network limits on Windows.")
              : SVL("Shell commands have no file or network limits on Windows, and "
@@ -1471,8 +1471,8 @@ void Exec_ProcessDestroy(ExecProcess* proc) {
 #if defined(__linux__)
 #include <sys/prctl.h>
 #include <sys/resource.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
+
+#include "tools/landlock.h"
 #endif
 #include <sys/wait.h>
 #include <time.h>
@@ -1509,7 +1509,50 @@ static int Exec_Pipe(int fds[2]) {
   return 0;
 }
 
-static pid_t Exec_Fork(Arena* arena, StrView workingDirectory, StrView* error) {
+#if defined(__linux__)
+// Built before fork: making the rules allocates and lists directories, which is unsafe after it.
+struct ExecFence {
+  bool Active;
+  int Ruleset;
+  int WorkingDirectory;
+  ExecFence() : Active(false), Ruleset(-1), WorkingDirectory(-1) {}
+  ~ExecFence() {
+    if (Ruleset >= 0) close(Ruleset);
+    if (WorkingDirectory >= 0) close(WorkingDirectory);
+  }
+  ExecFence(const ExecFence&) = delete;
+  ExecFence& operator=(const ExecFence&) = delete;
+
+  bool Prepare(Arena* arena, const ExecSandbox* sandbox, StrView workingDirectory,
+               StrView* error) {
+    if (!sandbox || !sandbox->Enabled) return true;
+    Active = true;
+    // 9p drops the rule for a directory once nothing holds that directory open.
+    if (workingDirectory.Length)
+      WorkingDirectory =
+          open(StrView_DupCStr(arena, workingDirectory), O_PATH | O_DIRECTORY | O_CLOEXEC);
+    Ruleset = Landlock_Build(arena, sandbox, error);
+    return Ruleset >= 0 || !error->Length;
+  }
+
+  i32 Enter() const {
+    if (!Active) return 0;
+    setenv("CLIPPI_SANDBOX", "1", 1);
+    struct rlimit rl = {0, 0};
+    setrlimit(RLIMIT_CORE, &rl);
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 && Ruleset >= 0) return errno;
+    return Ruleset >= 0 ? Landlock_Enforce(Ruleset) : 0;
+  }
+};
+#else
+struct ExecFence {
+  bool Active = false;
+  i32 Enter() const { return 0; }
+};
+#endif
+
+static pid_t Exec_Fork(Arena* arena, StrView workingDirectory, const ExecFence& fence,
+                       StrView* error) {
   const char* cwd = nullptr;
   int ready[2] = {-1, -1};
   if (workingDirectory.Length) {
@@ -1518,23 +1561,25 @@ static pid_t Exec_Fork(Arena* arena, StrView workingDirectory, StrView* error) {
       return -1;
     }
     cwd = StrView_DupCStr(arena, workingDirectory);
-    if (Exec_Pipe(ready) != 0) {
-      *error = SVL("pipe failed");
-      return -1;
-    }
+  }
+  bool reports = cwd || fence.Active;
+  if (reports && Exec_Pipe(ready) != 0) {
+    *error = SVL("pipe failed");
+    return -1;
   }
 
   pid_t pid = fork();
   if (pid < 0) *error = SVL("fork failed");
-  if (!cwd) return pid;
+  if (!reports) return pid;
   if (pid == 0) {
     close(ready[0]);
-    if (chdir(cwd) != 0) _exit(127);
+    if (cwd && chdir(cwd) != 0) _exit(127);
+    i32 failure = fence.Enter();
     ssize_t n;
     do {
-      n = write(ready[1], "1", 1);
+      n = write(ready[1], &failure, sizeof(failure));
     } while (n < 0 && errno == EINTR);
-    if (n != 1) _exit(127);
+    if (n != (ssize_t)sizeof(failure) || failure) _exit(127);
     close(ready[1]);
     return 0;
   }
@@ -1543,16 +1588,19 @@ static pid_t Exec_Fork(Arena* arena, StrView workingDirectory, StrView* error) {
     close(ready[0]);
     return -1;
   }
-  char byteRead;
+  i32 failure = 0;
   ssize_t n;
   do {
-    n = read(ready[0], &byteRead, 1);
+    n = read(ready[0], &failure, sizeof(failure));
   } while (n < 0 && errno == EINTR);
   close(ready[0]);
-  if (n == 1) return pid;
+  if (n == (ssize_t)sizeof(failure) && !failure) return pid;
   if (n < 0) kill(pid, SIGKILL);
   while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
   *error = SVL("failed to enter working directory");
+#if defined(__linux__)
+  if (failure) *error = Landlock_Error(arena, "enforcing Landlock rules", {}, failure);
+#endif
   return -1;
 }
 
@@ -1596,101 +1644,31 @@ static void Exec_DrainPosixPipeToBuf(int fd, StrBuf* out, u32 limit, u32 budget)
 }
 
 #if defined(__linux__)
-static long Exec_LandlockAbi() {
-#if defined(__NR_landlock_create_ruleset) && defined(__NR_landlock_add_rule) && \
-    defined(__NR_landlock_restrict_self)
-  return syscall(__NR_landlock_create_ruleset, nullptr, 0, 1u);
-#else
-  return 0;
-#endif
-}
+bool Exec_SandboxLimitsNetwork() { return Landlock_Abi() >= 4; }
 
-bool Exec_SandboxLimitsNetwork() { return Exec_LandlockAbi() >= 4; }
-
-StrView Exec_SandboxWarning() {
-  long abi = Exec_LandlockAbi();
+StrView Exec_SandboxWarning(Arena* arena, const ExecSandbox* sandbox) {
+  long abi = Landlock_Abi();
   if (abi < 1)
     return SVL("Shell commands have no file or network limits because Landlock is "
                "not available on this system.");
-  if (abi < 4)
-    return SVL("Shell commands can always use the network because this kernel's "
-               "Landlock is too old to block it.");
-  return {};
+  StrBuf warning = StrBuf_Make(arena, 256);
+  StrView readable = Landlock_ReadableDenied(arena, sandbox);
+  if (readable.Length) {
+    StrBuf_AppendCStr(&warning, "Shell commands can read ");
+    StrBuf_Append(&warning, readable);
+    StrBuf_AppendCStr(&warning, " because the sandbox can't hide files inside a folder that "
+                                "commands can write to, or on this type of drive.");
+  }
+  if (abi < 4) {
+    if (warning.Length) StrBuf_AppendChar(&warning, ' ');
+    StrBuf_AppendCStr(&warning, "Shell commands can always use the network because this kernel's "
+                                "Landlock is too old to block it.");
+  }
+  return StrBuf_View(&warning);
 }
 #else
 bool Exec_SandboxLimitsNetwork() { return true; }
-StrView Exec_SandboxWarning() { return {}; }
-#endif
-
-#if defined(__linux__) && defined(__NR_landlock_create_ruleset) && \
-    defined(__NR_landlock_add_rule) && defined(__NR_landlock_restrict_self)
-struct ClippiLandlockRulesetAttr {
-  u64 HandledAccessFs;
-  u64 HandledAccessNet;
-};
-
-struct ClippiLandlockPathBeneathAttr {
-  u64 AllowedAccess;
-  i32 ParentFd;
-} __attribute__((packed));
-
-static void Exec_AddLandlockPath(int rulesetFd, const char* path, u64 dirAccess,
-                                 u64 fileAccess) {
-  if (!path || !path[0]) return;
-  int fd = open(path, O_PATH | O_CLOEXEC);
-  if (fd < 0) return;
-  struct stat st = {};
-  if (fstat(fd, &st) == 0) {
-    ClippiLandlockPathBeneathAttr rule = {};
-    rule.AllowedAccess = S_ISDIR(st.st_mode) ? dirAccess : fileAccess;
-    rule.ParentFd = fd;
-    (void)syscall(__NR_landlock_add_rule, rulesetFd, 1 ,
-                  &rule, 0);
-  }
-  close(fd);
-}
-
-static void Exec_ApplyLinuxLandlock(const char* const* writableRoots,
-                                    u32 writableRootCount, bool allowNetwork) {
-  long abi = Exec_LandlockAbi();
-  if (abi < 1) return;
-
-  u64 writeFs = (1ull << 1) | (1ull << 4) | (1ull << 5) | (1ull << 6) |
-                (1ull << 7) | (1ull << 8) | (1ull << 9) | (1ull << 10) |
-                (1ull << 11) | (1ull << 12);
-  u64 fileFs = (1ull << 1);
-  if (abi >= 2) writeFs |= (1ull << 13);
-  if (abi >= 3) {
-    writeFs |= (1ull << 14);
-    fileFs |= (1ull << 14);
-  }
-
-  ClippiLandlockRulesetAttr attr = {};
-  attr.HandledAccessFs = writeFs;
-  size_t attrSize = sizeof(attr.HandledAccessFs);
-  if (abi >= 4 && !allowNetwork) {
-    attr.HandledAccessNet = (1ull << 0) | (1ull << 1);
-    attrSize = sizeof(attr);
-  }
-
-  int rulesetFd = (int)syscall(__NR_landlock_create_ruleset, &attr, attrSize, 0);
-  if (rulesetFd < 0) return;
-
-  static const char* const kDefaultWritable[] = {
-      "/tmp",      "/var/tmp", "/dev/null", "/dev/zero",
-      "/dev/full", "/dev/tty", "/dev/pts",  "/dev/shm",
-  };
-  for (u32 i = 0; i < (u32)(sizeof(kDefaultWritable) / sizeof(kDefaultWritable[0]));
-       i++) {
-    Exec_AddLandlockPath(rulesetFd, kDefaultWritable[i], writeFs, fileFs);
-  }
-  for (u32 i = 0; i < writableRootCount; i++) {
-    Exec_AddLandlockPath(rulesetFd, writableRoots[i], writeFs, fileFs);
-  }
-
-  (void)syscall(__NR_landlock_restrict_self, rulesetFd, 0);
-  close(rulesetFd);
-}
+StrView Exec_SandboxWarning(Arena*, const ExecSandbox*) { return {}; }
 #endif
 
 ExecResult Exec_RunStreaming(Arena* arena, StrView workingDirectory, StrView command, u32 timeoutMs,
@@ -1698,6 +1676,11 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView workingDirectory, StrView com
                              void* user, const ExecSandbox* sandbox) {
   ExecResult res = {};
   res.ExitCode = -1;
+
+  ExecFence fence;
+#if defined(__linux__)
+  if (!fence.Prepare(arena, sandbox, workingDirectory, &res.Output)) return res;
+#endif
 
   int fds[2];
   ExecSpawnGuard spawning;
@@ -1707,37 +1690,19 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView workingDirectory, StrView com
   }
 
   const char* cmd = StrView_DupCStr(arena, command);
-  bool sandboxed = sandbox && sandbox->Enabled;
 #if defined(__APPLE__)
+  bool sandboxed = sandbox && sandbox->Enabled;
   const char* sbpl = nullptr;
   if (sandboxed) {
     StrView profile = Exec_BuildMacOSSandboxProfile(arena, sandbox);
     sbpl = StrView_DupCStr(arena, profile);
-  }
-#elif defined(__linux__)
-  const char** writableRoots = nullptr;
-  u32 writableRootCount = 0;
-  bool allowNetwork = sandbox ? sandbox->AllowNetwork : false;
-  if (sandboxed) {
-    const char* tmp = getenv("TMPDIR");
-    u32 maxRoots = sandbox->WritableRootCount + (tmp && tmp[0] ? 1u : 0u);
-    if (maxRoots) {
-      writableRoots = ArenaPushArray(arena, const char*, maxRoots);
-      if (tmp && tmp[0]) writableRoots[writableRootCount++] = tmp;
-      for (u32 i = 0; i < sandbox->WritableRootCount; i++) {
-        if (sandbox->WritableRoots[i].Length) {
-          writableRoots[writableRootCount++] =
-              StrView_DupCStr(arena, sandbox->WritableRoots[i]);
-        }
-      }
-    }
   }
 #endif
 
   const char* scrubEnv[96];
   u32 scrubEnvCount = SecretRegistry_CopyScrubbedEnvNames(arena, scrubEnv, 96);
 
-  pid_t pid = Exec_Fork(arena, workingDirectory, &res.Output);
+  pid_t pid = Exec_Fork(arena, workingDirectory, fence, &res.Output);
   if (pid < 0) {
     close(fds[0]);
     close(fds[1]);
@@ -1761,17 +1726,6 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView workingDirectory, StrView com
       execl("/usr/bin/sandbox-exec", "sandbox-exec", "-p", sbpl, "/bin/bash",
             "-lc", cmd, (char*)nullptr);
       _exit(127);
-    }
-#elif defined(__linux__)
-    if (sandboxed) {
-      setenv("CLIPPI_SANDBOX", "1", 1);
-      prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-      struct rlimit rl = {0, 0};
-      setrlimit(RLIMIT_CORE, &rl);
-#if defined(__NR_landlock_create_ruleset) && defined(__NR_landlock_add_rule) && \
-    defined(__NR_landlock_restrict_self)
-      Exec_ApplyLinuxLandlock(writableRoots, writableRootCount, allowNetwork);
-#endif
     }
 #endif
     execl("/bin/bash", "bash", "-lc", cmd, (char*)nullptr);
@@ -1891,7 +1845,7 @@ ExecResult Exec_RunShellInput(Arena* arena, StrView workingDirectory, StrView co
 
   const char* cmd = StrView_DupCStr(arena, command);
 
-  pid_t pid = Exec_Fork(arena, workingDirectory, &res.Output);
+  pid_t pid = Exec_Fork(arena, workingDirectory, ExecFence{}, &res.Output);
   if (pid < 0) {
     close(fds[0]);
     close(fds[1]);
@@ -2024,31 +1978,23 @@ ExecProcess* Exec_ProcessStart(StrView workingDirectory, StrView command,
   Exec_IgnoreSigPipeOnce();
   Arena mem = ArenaCreate((usize)16 << 10);
 
+  StrView spawnError = {};
+  ExecFence fence;
+#if defined(__linux__)
+  if (!fence.Prepare(&mem, sandbox, workingDirectory, &spawnError)) {
+    if (err) StrBuf_Append(err, spawnError);
+    ArenaRelease(&mem);
+    return nullptr;
+  }
+#endif
+
   const char* cmd = command.Length ? StrView_DupCStr(&mem, command) : nullptr;
-  bool sandboxed = sandbox && sandbox->Enabled;
 #if defined(__APPLE__)
+  bool sandboxed = sandbox && sandbox->Enabled;
   const char* sbpl = nullptr;
   if (sandboxed) {
     StrView profile = Exec_BuildMacOSSandboxProfile(&mem, sandbox);
     sbpl = StrView_DupCStr(&mem, profile);
-  }
-#elif defined(__linux__)
-  const char** writableRoots = nullptr;
-  u32 writableRootCount = 0;
-  bool allowNetwork = sandbox ? sandbox->AllowNetwork : false;
-  if (sandboxed) {
-    const char* tmp = getenv("TMPDIR");
-    u32 maxRoots = sandbox->WritableRootCount + (tmp && tmp[0] ? 1u : 0u);
-    if (maxRoots) {
-      writableRoots = ArenaPushArray(&mem, const char*, maxRoots);
-      if (tmp && tmp[0]) writableRoots[writableRootCount++] = tmp;
-      for (u32 i = 0; i < sandbox->WritableRootCount; i++) {
-        if (sandbox->WritableRoots[i].Length) {
-          writableRoots[writableRootCount++] =
-              StrView_DupCStr(&mem, sandbox->WritableRoots[i]);
-        }
-      }
-    }
   }
 #endif
 
@@ -2071,8 +2017,7 @@ ExecProcess* Exec_ProcessStart(StrView workingDirectory, StrView command,
   const char* scrubEnv[96];
   u32 scrubEnvCount = SecretRegistry_CopyScrubbedEnvNames(&mem, scrubEnv, 96);
 
-  StrView spawnError = {};
-  pid_t pid = Exec_Fork(&mem, workingDirectory, &spawnError);
+  pid_t pid = Exec_Fork(&mem, workingDirectory, fence, &spawnError);
   if (pid < 0) {
     close(inPipe[0]);
     close(inPipe[1]);
@@ -2103,17 +2048,6 @@ ExecProcess* Exec_ProcessStart(StrView workingDirectory, StrView command,
               "-l", (char*)nullptr);
       }
       _exit(127);
-    }
-#elif defined(__linux__)
-    if (sandboxed) {
-      setenv("CLIPPI_SANDBOX", "1", 1);
-      prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-      struct rlimit rl = {0, 0};
-      setrlimit(RLIMIT_CORE, &rl);
-#if defined(__NR_landlock_create_ruleset) && defined(__NR_landlock_add_rule) && \
-    defined(__NR_landlock_restrict_self)
-      Exec_ApplyLinuxLandlock(writableRoots, writableRootCount, allowNetwork);
-#endif
     }
 #endif
     if (cmd) {
