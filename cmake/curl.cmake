@@ -1,7 +1,7 @@
 include(FetchContent)
 set(CLIPPI_CURL_ARCHIVE "" CACHE FILEPATH "Offline copy of the pinned curl release")
-set(curl_version 8.11.1)
-set(curl_hash c7ca7db48b0909743eaef34250da02c19bc61d4f1dcedd6603f109409536ab56)
+set(curl_version 8.14.1)
+set(curl_hash f4619a1e2474c4bbfedc88a7c2191209c8334b48fa1f4e53fd584cc12e9120dd)
 
 foreach(option
     BUILD_CURL_EXE BUILD_SHARED_LIBS BUILD_TESTING BUILD_EXAMPLES

@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { parseCurlSpec } = require('./fetch-curl.cjs');
 
 const platforms = ['Windows-x86_64', 'Darwin-arm64', 'Linux-x86_64'];
 const notices = [
@@ -114,7 +115,7 @@ function verifyExtracted(prefix, source, version, platform) {
   const metadata = readNonempty(path.join(prefix, notices[0])).toString('utf8');
   const [os, arch] = platform.split('-');
   assert.equal(metadata.split(/\r?\n/)[0], `Clippi ${version} - ${os} ${arch}`);
-  for (const text of ['libcurl 8.11.1 is statically linked',
+  for (const text of [`libcurl ${parseCurlSpec(source).version} is statically linked`,
     'unsigned', 'corruption, not publisher identity',
     os === 'Windows' ? 'native Schannel'
       : os === 'Darwin' ? 'native SecureTransport'

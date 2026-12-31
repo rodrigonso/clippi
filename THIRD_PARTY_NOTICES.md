@@ -8,7 +8,7 @@ claim ownership of upstream projects or their contributors' work.
 
 | Component | Pin | License | Notice in runtime archives |
 |---|---|---|---|
-| [libcurl](https://curl.se/) | 8.11.1; archive SHA256 in `cmake/curl.cmake` | curl license (MIT/X-derived) | `licenses/curl/COPYING` |
+| [libcurl](https://curl.se/) | 8.14.1; archive SHA256 in `cmake/curl.cmake` | curl license (MIT/X-derived) | `licenses/curl/COPYING` |
 
 The build copies these notices from the exact hash-pinned dependency sources,
 not from a separate, potentially mismatched download.
