@@ -56,6 +56,7 @@ AuthResolveResult RefreshCodexLocked(Arena* arena, StrView providerId,
     result.Auth.AccountId = StrView_Dup(arena, cred.AccountId);
     result.ExpiresAtMs = cred.ExpiresAtMs;
     SecretRegistry_RegisterValue(result.Auth.Token);
+    SecretRegistry_RegisterValue(cred.RefreshToken);
     AuthStore_Unlock(&lock);
     ArenaReleaseSecure(&scratch);
     return result;
@@ -87,6 +88,7 @@ AuthResolveResult RefreshCodexLocked(Arena* arena, StrView providerId,
   result.Auth.AccountId = StrView_Dup(arena, updated.AccountId);
   result.ExpiresAtMs = updated.ExpiresAtMs;
   SecretRegistry_RegisterValue(result.Auth.Token);
+  SecretRegistry_RegisterValue(updated.RefreshToken);
   ArenaReleaseSecure(&scratch);
   return result;
 }
@@ -223,6 +225,7 @@ AuthResolveResult Auth_ResolveProvider(Arena* arena,
       if (!forceRefresh && cred.AccessToken.Length &&
           cred.ExpiresAtMs > now + OAUTH_EXPIRY_SKEW_MS) {
         SecretRegistry_RegisterValue(cred.AccessToken);
+        SecretRegistry_RegisterValue(cred.RefreshToken);
         result.Status = AuthResolveStatus::Success;
         result.Auth.Token = cred.AccessToken;
         result.Auth.AccountId = cred.AccountId;

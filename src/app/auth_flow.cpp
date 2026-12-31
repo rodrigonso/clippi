@@ -189,6 +189,7 @@ AppCommandHandlerResult RunChatGptDeviceCodeLogin(Frontend* rt, const ProviderEn
           Frontend_OwnedFailure(rt, SVL("Failed to save credentials to the credential store."));
     } else {
       SecretRegistry_RegisterValue(tokens.Access);
+      SecretRegistry_RegisterValue(tokens.Refresh);
       AppAuth_CacheToken(rt->App->Auth, provider->Id, tokens.Access, tokens.AccountId,
                          tokens.ExpiresAtMs);
     }

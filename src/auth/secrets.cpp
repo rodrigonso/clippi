@@ -11,13 +11,16 @@
 namespace {
 
 constexpr u32 MAX_SECRETS = 64;
-constexpr u32 MAX_SECRET_LEN = 512;
+constexpr u32 MIN_SECRET_LEN = 8;
+constexpr u32 MIN_KEY_BODY = 12;
+// No real API key is longer, so a run this long isn't worth holding back.
+constexpr u32 MAX_UNFINISHED_KEY = 1024;
 constexpr u32 MAX_ENV_NAMES = 64;
 constexpr u32 MAX_ENV_NAME_LEN = 128;
 
 struct SecretSlot {
-  char Data[MAX_SECRET_LEN];
-  u32 Length;
+  Arena Mem;
+  StrView Value;
 };
 
 struct EnvNameSlot {
@@ -28,7 +31,7 @@ struct EnvNameSlot {
 Mutex g_secretMutex = {};
 volatile i32 g_secretInit = 0;
 SecretSlot g_secrets[MAX_SECRETS] = {};
-u32 g_secretCount = 0;
+u32 g_nextSecret = 0;
 EnvNameSlot g_envNames[MAX_ENV_NAMES] = {};
 u32 g_envNameCount = 0;
 
@@ -70,23 +73,48 @@ bool IsTokenChar(char c) {
          (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
 }
 
+// Returns the length of the secret starting at `at`. Sets *unfinished when the
+// text ends before a possible secret there does.
+u32 MatchSecretLocked(StrView text, u32 at, bool* unfinished) {
+  StrView rest = {text.Data + at, text.Length - at};
+  u32 match = 0;
+  for (const SecretSlot& slot : g_secrets) {
+    if (!slot.Value.Length) continue;
+    if (StrView_StartsWith(rest, slot.Value)) {
+      if (slot.Value.Length > match) match = slot.Value.Length;
+    } else if (StrView_StartsWith(slot.Value, rest)) {
+      *unfinished = true;
+    }
+  }
+  if (match || (at && IsTokenChar(text.Data[at - 1]))) return match;
+
+  for (const char* known : kSecretPrefixes) {
+    StrView prefix = SV(known);
+    if (StrView_StartsWith(prefix, rest)) {
+      *unfinished = true;
+    } else if (StrView_StartsWith(rest, prefix)) {
+      u32 end = prefix.Length;
+      while (end < rest.Length && IsTokenChar(rest.Data[end])) end++;
+      if (end == rest.Length && end < MAX_UNFINISHED_KEY) *unfinished = true;
+      return end >= prefix.Length + MIN_KEY_BODY ? end : 0;
+    }
+  }
+  return 0;
+}
+
 }
 
 void SecretRegistry_RegisterValue(StrView secret) {
-  if (secret.Length < 8 || secret.Length >= MAX_SECRET_LEN) return;
+  if (secret.Length < MIN_SECRET_LEN) return;
   EnsureLock();
-  Mutex_Lock(&g_secretMutex);
-  for (u32 i = 0; i < g_secretCount; i++) {
-    if (g_secrets[i].Length == secret.Length &&
-        memcmp(g_secrets[i].Data, secret.Data, secret.Length) == 0) {
-      Mutex_Unlock(&g_secretMutex);
-      return;
-    }
-  }
-  u32 slot = g_secretCount < MAX_SECRETS ? g_secretCount++ : (MAX_SECRETS - 1);
-  memcpy(g_secrets[slot].Data, secret.Data, secret.Length);
-  g_secrets[slot].Length = secret.Length;
-  Mutex_Unlock(&g_secretMutex);
+  ScopedLock lock(&g_secretMutex);
+  for (const SecretSlot& slot : g_secrets)
+    if (StrView_Eq(slot.Value, secret)) return;
+  SecretSlot* slot = &g_secrets[g_nextSecret];
+  g_nextSecret = (g_nextSecret + 1) % MAX_SECRETS;
+  ArenaReleaseSecure(&slot->Mem);
+  slot->Mem = ArenaCreate(secret.Length);
+  slot->Value = StrView_Dup(&slot->Mem, secret);
 }
 
 void SecretRegistry_RegisterEnvName(StrView envName) {
@@ -138,73 +166,53 @@ u32 SecretRegistry_CopyScrubbedEnvNames(Arena* arena, const char** out, u32 capa
   return written;
 }
 
-StrView SecretRegistry_Redact(Arena* arena, StrView text) {
+StrView SecretRegistry_Redact(Arena* arena, StrView text, u32* unfinished) {
+  if (unfinished) *unfinished = 0;
   if (!arena || !text.Length) return text;
 
-  SecretSlot snapshot[MAX_SECRETS];
-  u32 count = 0;
-  if (Atomic_LoadI32(&g_secretInit) == 2) {
-    Mutex_Lock(&g_secretMutex);
-    count = g_secretCount;
-    if (count) memcpy(snapshot, g_secrets, count * sizeof(SecretSlot));
-    Mutex_Unlock(&g_secretMutex);
-  }
+  EnsureLock();
+  ScopedLock lock(&g_secretMutex);
+  constexpr StrView mask = SVL("[REDACTED]");
+  static_assert(mask.Length <= MIN_SECRET_LEN + MIN_SECRET_LEN / 4);
+  bool starts[256] = {};
+  for (const SecretSlot& slot : g_secrets)
+    if (slot.Value.Length) starts[(byte)slot.Value.Data[0]] = true;
+  for (const char* prefix : kSecretPrefixes) starts[(byte)prefix[0]] = true;
 
   StrBuf out = {};
   u32 copied = 0;
   u32 i = 0;
   while (i < text.Length) {
-    u32 matchLen = 0;
-    for (u32 s = 0; s < count; s++) {
-      u32 len = snapshot[s].Length;
-      if (len && i + len <= text.Length &&
-          memcmp(text.Data + i, snapshot[s].Data, len) == 0) {
-        if (len > matchLen) matchLen = len;
-      }
+    bool open = false;
+    u32 match = starts[(byte)text.Data[i]] ? MatchSecretLocked(text, i, &open) : 0;
+    if (open && unfinished) {
+      *unfinished = text.Length - i;
+      text.Length = i;
+      break;
     }
-    if (!matchLen) {
-      bool atBoundary = i == 0 || !IsTokenChar(text.Data[i - 1]);
-      if (atBoundary) {
-        for (u32 p = 0;
-             p < (u32)(sizeof(kSecretPrefixes) / sizeof(kSecretPrefixes[0]));
-             p++) {
-          StrView prefix = SV(kSecretPrefixes[p]);
-          if (i + prefix.Length < text.Length &&
-              memcmp(text.Data + i, prefix.Data, prefix.Length) == 0) {
-            u32 end = i + prefix.Length;
-            while (end < text.Length && IsTokenChar(text.Data[end])) end++;
-            if (end - i >= prefix.Length + 12) {
-              matchLen = end - i;
-              break;
-            }
-          }
-        }
-      }
-    }
-    if (matchLen) {
-      if (!out.Data) out = StrBuf_Make(arena, text.Length + 32);
-      if (i > copied)
-        StrBuf_Append(&out, StrView{text.Data + copied, i - copied});
-      StrBuf_AppendCStr(&out, "[REDACTED]");
-      i += matchLen;
-      copied = i;
+    if (!match) {
+      i++;
       continue;
     }
-    i++;
+    if (!out.Data) out = StrBuf_Make(arena, text.Length + text.Length / 4 + 1);
+    StrBuf_Append(&out, StrView{text.Data + copied, i - copied});
+    StrBuf_Append(&out, mask);
+    i += match;
+    copied = i;
   }
 
   if (!out.Data) return text;
-  if (copied < text.Length)
-    StrBuf_Append(&out, StrView{text.Data + copied, text.Length - copied});
+  StrBuf_Append(&out, StrView{text.Data + copied, text.Length - copied});
   return StrBuf_View(&out);
 }
 
 void SecretRegistry_ClearForTest() {
-  if (Atomic_LoadI32(&g_secretInit) != 2) return;
-  Mutex_Lock(&g_secretMutex);
-  for (u32 i = 0; i < g_secretCount; i++)
-    Memory_Zero(g_secrets[i].Data, sizeof(g_secrets[i].Data));
-  g_secretCount = 0;
+  EnsureLock();
+  ScopedLock lock(&g_secretMutex);
+  for (SecretSlot& slot : g_secrets) {
+    ArenaReleaseSecure(&slot.Mem);
+    slot.Value = {};
+  }
+  g_nextSecret = 0;
   g_envNameCount = 0;
-  Mutex_Unlock(&g_secretMutex);
 }

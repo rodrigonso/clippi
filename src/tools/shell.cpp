@@ -116,6 +116,7 @@ StrView ShellCapture_SaveOutput(Arena* arena, StrView directory, const StrView* 
 }
 
 static constexpr u32 SHELL_TAIL_CAPACITY = TRUNC_MAX_BYTES + 1;
+static constexpr u32 SHELL_HELD_CAPACITY = 4096;
 
 void ShellCapture_Init(ShellCapture* capture, Arena* arena, StrView directory,
                        const ShellCaptureIo* io) {
@@ -123,6 +124,7 @@ void ShellCapture_Init(ShellCapture* capture, Arena* arena, StrView directory,
   capture->Mem = arena;
   capture->Directory = directory;
   capture->Tail = ArenaPushArray(arena, char, SHELL_TAIL_CAPACITY);
+  capture->Held = StrBuf_Make(arena, SHELL_HELD_CAPACITY);
   capture->Io = io ? *io : ShellCaptureIo{nullptr, Shell_OpenOutput,
                                          Shell_WriteOutput, Shell_CloseOutput};
   FFI(!capture->Io.Open || !capture->Io.Write || !capture->Io.Close);
@@ -140,13 +142,12 @@ static bool ShellCapture_Write(ShellCapture* capture, StrView bytes) {
   return false;
 }
 
-bool ShellCapture_Feed(ShellCapture* capture, StrView chunk) {
-  FFI(capture->Finished);
-  if (capture->Error.Length) return false;
-  if (!chunk.Length) return true;
+static bool ShellCapture_Consume(ShellCapture* capture, StrView text,
+                                 u32* unfinished) {
   usize mark = capture->Mem->Used;
-  StrView safe = SecretRegistry_Redact(capture->Mem, chunk);
-  bool redacted = safe.Data != chunk.Data;
+  StrView safe = SecretRegistry_Redact(capture->Mem, text, unfinished);
+  if (!safe.Length) return true;
+  bool redacted = safe.Data != text.Data;
   if (capture->TotalBytes > ~(u64)0 - safe.Length) {
     if (redacted) ArenaRestore(capture->Mem, mark);
     capture->Error = SVL("shell output exceeded the supported byte count");
@@ -195,7 +196,28 @@ bool ShellCapture_Feed(ShellCapture* capture, StrView chunk) {
   return !capture->Error.Length;
 }
 
+bool ShellCapture_Feed(ShellCapture* capture, StrView chunk) {
+  FFI(capture->Finished);
+  if (capture->Error.Length) return false;
+  StrBuf* held = &capture->Held;
+  bool joined = held->Length != 0;
+  if (joined) StrBuf_Append(held, chunk);
+  StrView text = joined ? StrBuf_View(held) : chunk;
+  u32 unfinished = 0;
+  bool ok = ShellCapture_Consume(capture, text, &unfinished);
+  StrView rest = {text.Data + (text.Length - unfinished), unfinished};
+  if (joined) {
+    memmove(held->Data, rest.Data, rest.Length);
+    held->Length = rest.Length;
+  } else {
+    StrBuf_Append(held, rest);
+  }
+  return ok;
+}
+
 bool ShellCapture_Finish(ShellCapture* capture) {
+  if (!capture->Finished && !capture->Error.Length)
+    ShellCapture_Consume(capture, StrBuf_View(&capture->Held), nullptr);
   if (!capture->Finished && capture->File) {
     bool closed = capture->Io.Close(capture->Io.User, capture->File);
     capture->File = nullptr;
