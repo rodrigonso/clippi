@@ -4,7 +4,7 @@
 
 Requires CMake 3.28+ and a C++23 toolchain (MSVC on Windows; Clang/GCC +
 Make/Ninja on macOS and Linux; `libssl-dev` on Linux for CLI builds). CLI builds
-fetch SHA256-pinned static libcurl 8.11.1 (`cmake/curl.cmake`).
+fetch SHA256-pinned static libcurl 8.14.1 (`cmake/curl.cmake`).
 
 ```powershell
 .\tools\build.ps1 -Test                                  # Windows: build + offline suites

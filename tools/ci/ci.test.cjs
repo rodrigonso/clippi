@@ -12,6 +12,7 @@ const fetchCurl = require('./fetch-curl.cjs');
 const originalRoot = process.cwd();
 const fixtureNotice = 'Test fixture notice; not a license grant.\n';
 const version = '0.1.0';
+const curlVersion = '9.8.7';
 
 function write(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -30,6 +31,8 @@ function fixture(callback) {
       for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
         write(path.join('source', file), fixtureNotice);
       }
+      write('source/cmake/curl.cmake',
+        `set(curl_version ${curlVersion})\nset(curl_hash ${'0'.repeat(64)})\n`);
       await callback();
     } finally {
       if (ref === undefined) delete process.env.GITHUB_REF;
@@ -57,7 +60,7 @@ function extracted(platform = 'Windows-x86_64') {
   const [os, arch] = platform.split('-');
   write(path.join(prefix, policy.notices[0]), [
     `Clippi ${version} - ${os} ${arch}`,
-    'libcurl 8.11.1 is statically linked',
+    `libcurl ${curlVersion} is statically linked`,
     'unsigned unnotarized',
     'corruption, not publisher identity',
     os === 'Windows' ? 'native Schannel'
@@ -307,7 +310,7 @@ test('missing LICENSE and corrupt downloaded assets block all release writes', f
 }));
 
 test('local native archive smoke', { skip: !process.env.CLIPPI_CI_PACKAGE_DIR }, fixture(async () => {
-  for (const file of ['VERSION', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+  for (const file of ['VERSION', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'cmake/curl.cmake',
     'tools/install/install.ps1', 'tools/install/install.sh']) {
     write(path.join('source', file), fs.readFileSync(path.join(originalRoot, file)));
   }

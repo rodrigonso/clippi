@@ -96,7 +96,7 @@ against its `.sha256` file:
 | Windows x86_64 | 954,443 | 1,823,744 |
 | Linux x86_64 | 2,906,572 | 6,730,912 |
 
-- `clippi.exe` statically links the MSVC CRT and libcurl 8.11.1. The Linux
+- `clippi.exe` statically links the MSVC CRT and libcurl. The Linux
   executable also statically links musl and OpenSSL, which makes it larger.
 - **Windows startup:** `clippi --help` takes about 5 ms (median of 10 warm runs)
   and peaks at 4.2 MB RSS on a Ryzen 7 5800X3D. This does not cover a live
