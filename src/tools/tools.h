@@ -7,6 +7,20 @@ struct ShellCaptureIo;
 struct AgentPermissionEngine;
 struct PersistentShellManager;
 
+inline ToolProcess ToolProcess_Exited(StrView sessionId, i32 code) {
+  ToolProcess process = {};
+  process.SessionId = sessionId;
+  process.State = ProcessState::Exited;
+  process.ExitCode = code;
+#if defined(_WIN32)
+  process.HasExitCode = true;
+#else
+  // A negative code means a signal ended the process.
+  process.HasExitCode = code >= 0;
+#endif
+  return process;
+}
+
 struct ShellToolContext {
   StrView Directory;
   StrView WorkingDirectory;

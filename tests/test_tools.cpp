@@ -657,7 +657,9 @@ static void TestShell(Arena* a) {
   bool ok = RunTool(shell, a, SV("{\"command\":\"echo hello123\"}"), &out, &err);
   CHECK_ALL(ok, out.Content.Count == 1,
             StrView_Contains(out.Content.Data[0].Text, "hello123"),
-            !StrView_Contains(out.Content.Data[0].Text, "exit code"));
+            !StrView_Contains(out.Content.Data[0].Text, "exit code"),
+            out.Process.State == ProcessState::Exited, out.Process.HasExitCode,
+            out.Process.ExitCode == 0);
 
   struct UpdateCapture {
     StrBuf Last;
@@ -687,7 +689,9 @@ static void TestShell(Arena* a) {
   ToolResult o2 = {};
   StrBuf e2 = StrBuf_Make(a, 32);
   bool ok2 = RunTool(shell, a, SV("{\"command\":\"exit 3\"}"), &o2, &e2);
-  CHECK_ALL(!ok2, StrView_Contains(StrBuf_View(&e2), "exited with code 3"));
+  CHECK_ALL(!ok2, StrView_Contains(StrBuf_View(&e2), "exited with code 3"),
+            o2.Process.State == ProcessState::Exited, o2.Process.HasExitCode,
+            o2.Process.ExitCode == 3);
 
   {
     ToolResult negOut = {};
@@ -709,7 +713,8 @@ static void TestShell(Arena* a) {
             ? SVL("{\"command\":\"Start-Sleep -Seconds 10\",\"timeout_ms\":500}")
             : SVL("{\"command\":\"sleep 10\",\"timeout_ms\":500}");
     bool toOk = RunTool(shell, a, sleepCmd, &toOut, &toErr);
-    CHECK_ALL(!toOk, StrView_Contains(StrBuf_View(&toErr), "timed out after 500 ms"));
+    CHECK_ALL(!toOk, StrView_Contains(StrBuf_View(&toErr), "timed out after 500 ms"),
+              toOut.Process.State == ProcessState::Killed, !toOut.Process.HasExitCode);
 
     ToolResult zeroOut = {};
     StrBuf zeroErr = StrBuf_Make(a, 64);
@@ -1583,6 +1588,74 @@ static void TestPersistentShell(Arena* a) {
   PersistentShellManager_Destroy(mgr);
 }
 
+static void CheckSession(const ToolResult& result, const char* text, ToolProcess expected) {
+  CHECK(result.Content.Count == 1);
+  if (result.Content.Count != 1) return;
+  StrView actual = result.Content.Data[0].Text;
+  StrView header = {actual.Data, result.Process.HeaderBytes};
+  CHECK_ALL(StrView_EqCStr(actual, text),
+            StrView_Eq(result.Process.SessionId, expected.SessionId),
+            result.Process.State == expected.State,
+            result.Process.HasExitCode == expected.HasExitCode,
+            result.Process.ExitCode == expected.ExitCode,
+            header.Length <= actual.Length && StrView_StartsWith(header, SVL("session_id: ")),
+            StrView_EndsWith(header, expected.State == ProcessState::Running ? SVL("status: running\n")
+                                     : expected.State == ProcessState::Killed
+                                         ? SVL("status: killed\n")
+                                         : SVL(")\n")));
+}
+
+static void TestProcessMetadata(Arena* a) {
+  PersistentShellManager* mgr = PersistentShellManager_Create();
+  PersistentShellToolContext pctx = {mgr, nullptr};
+  Tool tool = PersistentShellTool(&pctx);
+  StrBuf err = StrBuf_Make(a, 128);
+  auto run = [&](const char* args) {
+    ToolResult out = {};
+    CHECK(RunTool(tool, a, SV(args), &out, &err));
+    return out;
+  };
+  bool powerShell = TestUsesPowerShell();
+
+  CheckSession(run(powerShell
+                       ? "{\"action\":\"start\",\"command\":\"Start-Sleep -Seconds 30\",\"wait_ms\":0}"
+                       : "{\"action\":\"start\",\"command\":\"sleep 30\",\"wait_ms\":0}"),
+               "session_id: ps-1\nstatus: running\n(no output)",
+               {SVL("ps-1"), 0, 0, ProcessState::Running, false});
+  CheckSession(run("{\"action\":\"start\",\"command\":\"exit 0\",\"wait_ms\":15000}"),
+               "session_id: ps-2\nstatus: exited (code 0)\n(no output)",
+               {SVL("ps-2"), 0, 0, ProcessState::Exited, true});
+  CheckSession(run(powerShell
+                       ? "{\"action\":\"start\",\"command\":\"[Console]::Out.Write('bad'); exit 3\","
+                         "\"until\":\"never\",\"wait_ms\":15000}"
+                       : "{\"action\":\"start\",\"command\":\"printf bad; exit 3\","
+                         "\"until\":\"never\",\"wait_ms\":15000}"),
+               "session_id: ps-3\nstatus: exited (code 3)\ntrigger: exited\nbad",
+               {SVL("ps-3"), 3, 0, ProcessState::Exited, true});
+
+  ToolResult none = run("{\"action\":\"list\"}");
+  CHECK_ALL(none.Process.State == ProcessState::None,
+            StrView_StartsWith(none.Content.Data[0].Text, SVL("ps-1 | running | elapsed=")));
+  none = run("{\"action\":\"wait_any\",\"wait_ms\":1}");
+  CHECK(none.Process.State == ProcessState::None);
+
+  run("{\"action\":\"start\",\"command\":\"exit 0\",\"wait_ms\":0}");
+  CheckSession(run("{\"action\":\"wait_any\",\"wait_ms\":15000}"),
+               "session_id: ps-4\nstatus: exited (code 0)\ntrigger: exited\n(no output)\n"
+               "other watched sessions:\nps-1 | running | unread=0B",
+               {SVL("ps-4"), 0, 0, ProcessState::Exited, true});
+  CheckSession(run("{\"action\":\"kill\",\"session_id\":\"ps-1\"}"),
+               "session_id: ps-1\nstatus: killed\n(no output)",
+               {SVL("ps-1"), 0, 0, ProcessState::Killed, false});
+#if !defined(_WIN32)
+  // A signal leaves no exit code, whatever the text shows.
+  ToolResult signalled = run(
+      "{\"action\":\"start\",\"command\":\"kill -9 $$\",\"wait_ms\":15000}");
+  CHECK_ALL(signalled.Process.State == ProcessState::Exited, !signalled.Process.HasExitCode);
+#endif
+  PersistentShellManager_Destroy(mgr);
+}
+
 static void TestPersistentShellWaitAndUntil(Arena* a) {
   PersistentShellManager* mgr = PersistentShellManager_Create();
   PersistentShellToolContext pctx = {mgr, nullptr};
@@ -1848,6 +1921,7 @@ void TestTools() {
   TestShell(&a);
   TestShellWorkingDirectory(&a);
   TestPersistentShell(&a);
+  TestProcessMetadata(&a);
   TestPersistentShellWaitAndUntil(&a);
   TestSpawnIsolation(&a);
   TestShellOverflow(&a);

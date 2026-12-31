@@ -200,6 +200,17 @@ struct ModelRequestProfile {
   u32 ContextWindow;
 };
 
+enum class ProcessState : u8 { None, Running, Exited, Killed };
+
+struct ToolProcess {
+  StrView SessionId;
+  i32 ExitCode;
+  // Leading bytes of the result text that identify the process, not its output.
+  u32 HeaderBytes;
+  ProcessState State;
+  bool HasExitCode;
+};
+
 struct Message {
   Role Kind;
   ContentArray Content;
@@ -215,6 +226,7 @@ struct Message {
   StrView ToolCallId;
   StrView ToolName;
   bool IsError;
+  ToolProcess Process;
 
   u64 Timestamp;
 };

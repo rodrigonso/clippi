@@ -115,6 +115,14 @@ void TestTransientShapes(Arena* arena) {
                            "{\"type\":\"tool_end\",\"id\":\"call-1\",\"name\":\"shell\","
                            "\"isError\":true,\"content\":\"output\"}"));
 
+  toolEnd.Tool.Result.Process = {SVL("ps-1"), 3, 0, ProcessState::Exited, true};
+  line = WriteEvent(arena, &toolEnd, &wrote);
+  CHECK_ALL(wrote,
+            StrView_EqCStr(line,
+                           "{\"type\":\"tool_end\",\"id\":\"call-1\",\"name\":\"shell\","
+                           "\"isError\":true,\"content\":\"output\",\"process\":{"
+                           "\"sessionId\":\"ps-1\",\"state\":\"exited\",\"exitCode\":3}}"));
+
   AgentHarnessEvent retry = {};
   retry.Kind = AgentHarnessEventKind::TransientRetryStart;
   retry.Retry.Layer = RetryLayer::AssistantTurn;

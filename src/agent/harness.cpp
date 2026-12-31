@@ -41,6 +41,8 @@ SessionResult CloneHarnessEvent(Arena* arena, const AgentHarnessEvent* source,
       clone.Tool.ArgumentsJson = StrView_Dup(arena, source->Tool.ArgumentsJson);
       clone.Tool.Result.Content =
           Content_CloneArray(arena, source->Tool.Result.Content);
+      clone.Tool.Result.Process.SessionId =
+          StrView_Dup(arena, source->Tool.Result.Process.SessionId);
       break;
     }
     case AgentHarnessEventKind::TransientRetryStart:

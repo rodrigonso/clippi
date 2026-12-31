@@ -433,6 +433,7 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   StrBuf_Append(&persistent, header);
   StrBuf_Append(&persistent, large);
   result(SVL("running"), SVL("persistent_shell"), StrBuf_View(&persistent));
+  history.Data[history.Count - 1].Process = {SVL("build"), 0, header.Length, ProcessState::Running, false};
   result(SVL("recent1"), shell.Name, large);
   result(SVL("recent2"), shell.Name, large);
   CHECK(AgentContext_EstimateContextTokens(history.Data + 7, 2) == 8000);
@@ -537,6 +538,196 @@ void TestSwitchMasksOnlyOldShellOutput(Arena* arena) {
   CHECK(Fs_Exists(temp));
   app.Shutdown(app.User);
   CHECK(!Fs_Exists(temp) && Fs_Exists(path));
+  CHECK(Fs_RemoveTree(arena, session.ArtifactDirectory));
+}
+
+bool SameProcess(const ToolProcess& a, const ToolProcess& b) {
+  return StrView_Eq(a.SessionId, b.SessionId) && a.State == b.State &&
+         a.HasExitCode == b.HasExitCode && a.ExitCode == b.ExitCode &&
+         a.HeaderBytes == b.HeaderBytes;
+}
+
+void TestMaskingUsesProcessMetadata(Arena* arena) {
+  Tool shell = {};
+  shell.Name = SVL("shell");
+  AgentHarnessConfig config = {};
+  config.Tools = &shell;
+  config.ToolCount = 1;
+  config.ModelInfo.Provider = SVL("a");
+  config.ModelInfo.Id = SVL("model");
+  WorkingContextExtension ext = {};
+  WorkingContext_Init(&ext, &config);
+  AppExtension app = WorkingContext_Make(&ext);
+  AppSessionContext session = {};
+  session.ArtifactDirectory = MakeTempDir(arena, "mask_metadata");
+  app.SessionChanged(app.User, &session);
+
+  constexpr StrView notice = SVL("[Earlier output. Retrieve: ");
+  struct Case {
+    const char* Header;
+    ToolProcess Process;
+    bool Healthy;
+  } cases[] = {
+      {"session_id: ps-1\nstatus: exited (code 0)\n", {{}, 0, 0, ProcessState::Exited, true}, true},
+      {"[ps-1 has not finished yet]\n", {{}, 0, 0, ProcessState::Running, false}, true},
+      {"session_id: ps-1\nstatus: exited (code 3)\n", {{}, 3, 0, ProcessState::Exited, true}, false},
+      {"session_id: ps-1\nstatus: killed\n", {{}, 0, 0, ProcessState::Killed, false}, false},
+      {"session_id: ps-1\nstatus: exited (code -1)\n", {{}, -1, 0, ProcessState::Exited, false}, false},
+      {"session_id: ps-1\nstatus: running\n", {}, false},
+  };
+  constexpr u32 count = sizeof(cases) / sizeof(cases[0]);
+  char* body = ArenaPushArray(arena, char, 32000);
+  memset(body, 'x', 32000);
+  Array<Message> history = Array_Make<Message>(arena, count + 4);
+  Array_Push(&history, Message_User(arena, SVL("request")));
+  Message calls = Message_AssistantEmpty(arena);
+  calls.Provider = config.ModelInfo.Provider;
+  calls.Model = config.ModelInfo.Id;
+  Array_Push(&history, calls);
+  auto result = [&](StrView name, StrView text, ToolProcess process) {
+    StrBuf id = StrBuf_Make(arena, 8);
+    StrBuf_AppendU64(&id, history.Count);
+    Array_Push(&history.Data[1].Content, Content_ToolCall(StrBuf_View(&id), name, SVL("{}")));
+    Message msg = Message_ToolResult(arena, StrBuf_View(&id), name, text, false);
+    msg.Process = process;
+    Array_Push(&history, msg);
+  };
+  for (Case& test : cases) {
+    StrBuf text = StrBuf_Make(arena, 4100);
+    StrBuf_AppendCStr(&text, test.Header);
+    if (test.Process.State != ProcessState::None) {
+      test.Process.SessionId = SVL("ps-1");
+      test.Process.HeaderBytes = text.Length;
+    }
+    StrBuf_Append(&text, {body, 4000});
+    result(SVL("persistent_shell"), StrBuf_View(&text), test.Process);
+  }
+  result(SVL("shell"), {body, 32000}, {{}, 0, 0, ProcessState::Exited, true});
+  Array_Push(&history, Message_User(arena, SVL("next")));
+
+  auto request = [&]() {
+    Array<Message> messages = Array_Make<Message>(arena, history.Count);
+    for (u32 i = 0; i < history.Count; i++)
+      Array_Push(&messages, Message_Clone(arena, history.Data[i]));
+    CHECK(SessionResult_IsOk(app.Hooks.BeforeRun(app.User, arena, Array_Last(&messages))));
+    CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
+        app.User, arena, AgentTurnKind::Run, DurableId{}, &messages)));
+    return messages;
+  };
+  auto check = [&](const Message& actual, u32 index, bool masked) {
+    const Case& test = cases[index];
+    const Message& original = history.Data[index + 2];
+    StrView text = actual.Content.Data[0].Text;
+    ToolProcess expected = test.Process;
+    if (masked) {
+      if (!test.Healthy) expected.HeaderBytes = 0;
+      CHECK(expected.HeaderBytes < text.Length &&
+            StrView_StartsWith(text, {test.Header, expected.HeaderBytes}) &&
+            StrView_StartsWith({text.Data + expected.HeaderBytes,
+                                text.Length - expected.HeaderBytes}, notice));
+    } else {
+      CHECK(StrView_Eq(text, original.Content.Data[0].Text));
+    }
+    CHECK(SameProcess(actual.Process, expected));
+  };
+
+  config.ModelInfo.Provider = SVL("b");
+  Array<Message> switched = request();
+  CHECK_ALL(ext.HasOverride, switched.Count == history.Count);
+  if (switched.Count == history.Count)
+    for (u32 i = 0; i < count; i++) check(switched.Data[i + 2], i, cases[i].Healthy);
+
+  app.SessionChanged(app.User, &session);
+  config.ModelInfo.Provider = SVL("a");
+  request();
+  AgentTurnContext turn = {};
+  turn.Turn = AgentTurnKind::Run;
+  turn.Context = history;
+  Message rejected = Message_AssistantEmpty(arena);
+  AgentNextTurnUpdate update = {};
+  CHECK(SessionResult_IsOk(app.Hooks.OnContextOverflow(app.User, arena, &turn, 0, &rejected, &update)));
+  CHECK(update.HasContext && update.Context.Count == history.Count + 1);
+  if (update.HasContext && update.Context.Count == history.Count + 1)
+    for (u32 i = 0; i < count; i++) check(update.Context.Data[i + 3], i, true);
+
+  app.Shutdown(app.User);
+  CHECK(Fs_RemoveTree(arena, session.ArtifactDirectory));
+}
+
+void TestContextEditKeepsProcess(Arena* arena) {
+  WorkingContextExtension ext = {};
+  WorkingContext_Init(&ext);
+  AppExtension app = WorkingContext_Make(&ext);
+  AppSessionContext session = {};
+  session.ArtifactDirectory = MakeTempDir(arena, "edit_metadata");
+  app.SessionChanged(app.User, &session);
+
+  constexpr StrView name = SVL("persistent_shell");
+  Array<Message> context = Array_Make<Message>(arena, 9);
+  Array_Push(&context, Message_User(arena, SVL("request")));
+  auto step = [&](StrView id, StrView text, ToolProcess process) {
+    Message call = Message_AssistantEmpty(arena);
+    Array_Push(&call.Content, Content_ToolCall(id, name, SVL("{}")));
+    Array_Push(&context, call);
+    Message msg = Message_ToolResult(arena, id, name, text, false);
+    msg.Process = process;
+    Array_Push(&context, msg);
+  };
+  const ToolProcess running = {SVL("ps-1"), 0, 6, ProcessState::Running, false};
+  const ToolProcess exited = {SVL("ps-2"), 0, 6, ProcessState::Exited, true};
+  step(SVL("c1"), SVL("ps-1:\nlong output"), running);
+  step(SVL("c2"), SVL("ps-2:\nlong output"), exited);
+  step(SVL("same"), SVL("ps-1:\nfirst"), running);
+  step(SVL("same"), SVL("ps-2:\nsecond"), exited);
+  Array<Message> sent = context;
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeRun(app.User, arena, &context.Data[0])));
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
+      app.User, arena, AgentTurnKind::Run, DurableId{}, &sent)));
+  step(SVL("edit"), SVL("ps-1:\ndone"), running);
+  AgentTurnContext turn = {};
+  turn.Turn = AgentTurnKind::Run;
+  turn.Assistant = &context.Data[9];
+  turn.ToolResults = Array_Make<Message>(arena, 1);
+  Array_Push(&turn.ToolResults, context.Data[10]);
+  turn.Context = context;
+  CHECK(SessionResult_IsOk(app.Hooks.AfterProvider(
+      app.User, arena, AgentTurnKind::Run, 0, &context.Data[9])));
+  CHECK(!StrView_Contains(ReadText(arena, ext.ContextPath), "\"process\""));
+
+  StrBuf edited = StrBuf_Make(arena, 2048);
+  StrBuf_AppendCStr(&edited, "[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"request\"}]}");
+  const char* results[][2] = {{"c1", "ps-1:\\nshort"},
+                              {"c2", "summary"},
+                              {"same", "ps-2:\\nshort"},
+                              {"same", "summary"},
+                              {"edit", nullptr}};
+  for (auto& entry : results) {
+    StrBuf_AppendCStr(&edited, ",{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"");
+    StrBuf_AppendCStr(&edited, entry[0]);
+    StrBuf_AppendCStr(&edited, "\",\"name\":\"persistent_shell\",\"args\":{}}]}");
+    if (!entry[1]) continue;
+    StrBuf_AppendCStr(&edited, ",{\"role\":\"tool\",\"tool_call_id\":\"");
+    StrBuf_AppendCStr(&edited, entry[0]);
+    StrBuf_AppendCStr(&edited, "\",\"name\":\"persistent_shell\",\"content\":[{\"type\":\"text\",\"text\":\"");
+    StrBuf_AppendCStr(&edited, entry[1]);
+    StrBuf_AppendCStr(&edited, "\"}]}");
+  }
+  StrBuf_AppendChar(&edited, ']');
+  WriteText(arena, ext.ContextPath, StrBuf_View(&edited));
+
+  AgentNextTurnUpdate update = {};
+  CHECK(SessionResult_IsOk(app.Hooks.PrepareNextTurn(app.User, arena, &turn, &update)));
+  CHECK(update.HasContext && update.Context.Count == 11);
+  if (update.HasContext && update.Context.Count == 11) {
+    ToolProcess rewritten = exited;
+    rewritten.HeaderBytes = 0;
+    CHECK_ALL(SameProcess(update.Context.Data[2].Process, running),
+              SameProcess(update.Context.Data[4].Process, rewritten),
+              SameProcess(update.Context.Data[6].Process, exited),
+              SameProcess(update.Context.Data[8].Process, {}),
+              SameProcess(update.Context.Data[10].Process, running));
+  }
+  app.Shutdown(app.User);
   CHECK(Fs_RemoveTree(arena, session.ArtifactDirectory));
 }
 
@@ -937,6 +1128,7 @@ bool BulkyShell(void* ctx, Arena* arena, StrView, const ToolArgs* args, volatile
   }
   out->Content = Array_Make<Content>(arena, 1);
   Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
+  out->Process = {SVL("ps-1"), 0, marker.Length, ProcessState::Exited, true};
   return true;
 }
 
@@ -1015,7 +1207,7 @@ void CheckSentPrefix(const Array<Message>& before, const Array<Message>& after) 
     const Message& a = before.Data[i];
     const Message& b = after.Data[i];
     CHECK_ALL(a.Kind == b.Kind, a.Content.Count == b.Content.Count,
-              StrView_Eq(a.ToolCallId, b.ToolCallId));
+              StrView_Eq(a.ToolCallId, b.ToolCallId), SameProcess(a.Process, b.Process));
     for (u32 c = 0; c < a.Content.Count && c < b.Content.Count; c++)
       CHECK_ALL(StrView_Eq(a.Content.Data[c].Text, b.Content.Data[c].Text),
                 StrView_Eq(a.Content.Data[c].Signature, b.Content.Data[c].Signature));
@@ -1051,7 +1243,7 @@ void TestOverflowTrimsRetriesAndResumes(Arena* arena) {
   CHECK_ALL(provider.Rejections == 1, provider.RequestsPaired,
             provider.Script.Index == kSteps + 1);
 
-  u32 announced = 0;
+  u32 announced = 0, ended = 0;
   for (;;) {
     AgentHarnessEvent event = {};
     if (!SessionResult_IsOk(AgentHarness_WatchNext(arena, watch, &event)) ||
@@ -1060,8 +1252,11 @@ void TestOverflowTrimsRetriesAndResumes(Arena* arena) {
     if (event.Kind == AgentHarnessEventKind::TransientRetryStart &&
         event.Retry.Layer == RetryLayer::ContextOverflow)
       announced++;
+    if (event.Kind == AgentHarnessEventKind::TransientToolEnd &&
+        StrView_EqCStr(event.Tool.Result.Process.SessionId, "ps-1"))
+      ended++;
   }
-  CHECK(announced == 1);
+  CHECK_ALL(announced == 1, ended == kSteps);
   CHECK(SessionResult_IsOk(AgentHarness_WatchClose(watch)));
 
   Array<Message> sent = provider.LastSent;
@@ -1074,6 +1269,8 @@ void TestOverflowTrimsRetriesAndResumes(Arena* arena) {
     StrView text = MessageText(sent.Data[i]);
     masked |= StrView_StartsWith(text, SVL("[Earlier output. Retrieve: "));
     newestIntact |= StrView_StartsWith(text, SVL("six six")) && text.Length >= 20000;
+    if (sent.Data[i].Kind == Role::ToolResult)
+      CHECK(sent.Data[i].Process.State == ProcessState::Exited);
   }
   CHECK_ALL(masked, newestIntact);
 
@@ -1091,7 +1288,31 @@ void TestOverflowTrimsRetriesAndResumes(Arena* arena) {
   }
   CHECK(originals == 6);
   DurableId id = live.Info.SessionId;
+  SessionForkOptions fork = {};
+  fork.SourceSessionId = id;
+  fork.SourceHeadId = snapshot.HeadId;
+  fork.ProjectKey = SVL("project");
+  fork.WorkingDirectory = root;
   CloseOverflowSession(&live);
+
+  JsonlRepository store = {};
+  JsonlRepository_Init(&store, root);
+  SessionRepository repository = JsonlRepository_AsRepository(&store);
+  SessionLog forked = {};
+  SessionInfo forkInfo = {};
+  Array<SessionRecord> copies = {};
+  CHECK(SessionResult_IsOk(repository.Fork(repository.Ctx, arena, &fork, &forked, &forkInfo)));
+  CHECK(SessionResult_IsOk(SessionLog_ReadAll(&forked, arena, &copies)));
+  u32 copied = 0;
+  for (u32 i = 0; i < copies.Count; i++) {
+    const Message& msg = copies.Data[i].MessageEntry.Value;
+    if (copies.Data[i].Kind == SessionRecordKind::Message && msg.Kind == Role::ToolResult)
+      copied += StrView_EqCStr(msg.Process.SessionId, "ps-1") && msg.Process.HasExitCode &&
+                msg.Process.HeaderBytes != 0;
+  }
+  CHECK(copied == kSteps);
+  SessionLog_Close(&forked);
+  JsonlRepository_Destroy(&store);
 
   OverflowSession resumed = {};
   OpenOverflowSession(arena, &resumed, root, &provider, id);
@@ -1179,6 +1400,8 @@ void TestWorkingContext() {
   TestMeterAndBatchFooter(&arena);
   TestSnapshotNoOpEditAndPersistence(&arena);
   TestSwitchMasksOnlyOldShellOutput(&arena);
+  TestMaskingUsesProcessMetadata(&arena);
+  TestContextEditKeepsProcess(&arena);
   TestValidationRollback(&arena);
   TestLargeMultiImagePayload(&arena);
   TestPrefixEditStripsCompletedSignatures(&arena);

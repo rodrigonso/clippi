@@ -6,6 +6,8 @@
 #include "session/id.h"
 #include "session/result.h"
 
+struct JsonWriter;
+
 constexpr u32 SESSION_SCHEMA_VERSION = 2;
 
 enum class SessionRecordKind : u8 {
@@ -97,5 +99,8 @@ SessionResult SessionRecord_Clone(Arena* arena, const SessionRecord* source,
                                   SessionRecord* out);
 
 Message Message_Clone(Arena* arena, const Message& source);
+
+// Adds an optional "process" member; writes nothing when there is no process.
+void JsonWrite_ToolProcess(JsonWriter* w, const ToolProcess& process);
 
 SessionResult SessionRecord_Validate(const SessionRecord* record);

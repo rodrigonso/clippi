@@ -745,6 +745,30 @@ void TestGeminiAdapter() {
   ArenaRelease(&a);
 }
 
+void TestToolProcessIsNotSent() {
+  Arena a = ArenaCreate();
+  const WireApi apis[] = {WireApi::OpenAIResponses, WireApi::OpenAICompletions,
+                          WireApi::AnthropicMessages, WireApi::GoogleGemini};
+  for (WireApi api : apis) {
+    Model model = {};
+    model.Id = SVL("m");
+    model.Provider = SVL("p");
+    model.Api = api;
+    LlmContext context = MakeSampleContext(&a, api, SVL("p"), SVL("m"), {});
+    StreamOptions options = {};
+    ProviderAuth auth = {SVL("key"), {}};
+    auto body = [&]() {
+      return Wire_GetAdapter(api)
+          ->BuildRequest(&a, &model, &context, &options, SVL("https://example.com"), &auth)
+          .Body;
+    };
+    StrView plain = body();
+    ((Message*)context.Messages)[2].Process = {SVL("ps-1"), 0, 4, ProcessState::Exited, true};
+    CHECK_ALL(StrView_Contains(plain, "README.md"), StrView_Eq(plain, body()));
+  }
+  ArenaRelease(&a);
+}
+
 void TestContextOverflowErrors() {
   Arena a = ArenaCreate((usize)4 << 20);
   struct HttpCase {
@@ -820,5 +844,6 @@ void TestWire() {
   TestCompletionsAdapter();
   TestAnthropicAdapter();
   TestGeminiAdapter();
+  TestToolProcessIsNotSent();
   TestContextOverflowErrors();
 }

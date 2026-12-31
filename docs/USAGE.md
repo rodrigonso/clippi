@@ -101,3 +101,6 @@ diagnostics to stderr:
   `retry_start`, `retry_end`, `permission_review_start`,
   `permission_review_end`, `queue_update`, `cancel_requested`,
   `events_dropped`, `record`, and final `result` (`ok` matches exit code).
+  Shell `tool_end` events and tool-result records may carry a `process` object
+  with `state` (`running`, `exited`, `killed`), plus `exitCode` when known and
+  `sessionId` for `persistent_shell`.

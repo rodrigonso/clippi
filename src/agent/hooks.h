@@ -7,6 +7,7 @@ struct ToolOutcome {
   ContentArray Content;
   bool IsError;
   bool Terminate;
+  ToolProcess Process;
 };
 
 struct AgentToolGateDecision {

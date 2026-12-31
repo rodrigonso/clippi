@@ -111,6 +111,7 @@ struct AgentPreparedTool {
   Array<Content> Result;
   bool IsError;
   bool Terminate;
+  ToolProcess Process;
 };
 
 struct AgentToolBatchPlan {
@@ -126,6 +127,7 @@ struct AgentToolCallResult {
   ContentArray Content;
   bool IsError;
   bool Terminate;
+  ToolProcess Process;
 };
 
 struct AgentToolBatchResult {
