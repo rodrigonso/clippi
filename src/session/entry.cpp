@@ -210,6 +210,38 @@ void WriteUsage(StrBuf* out, const Usage* usage) {
   JsonWrite_End(&w);
 }
 
+StrView ProcessStateName(ProcessState value) {
+  switch (value) {
+    case ProcessState::Running: return SVL("running");
+    case ProcessState::Exited: return SVL("exited");
+    case ProcessState::Killed: return SVL("killed");
+    case ProcessState::None: break;
+  }
+  return StrView{};
+}
+
+// Advisory metadata: anything malformed is dropped rather than failing the record.
+ToolProcess DecodeToolProcess(const JsonValue* object, const ContentArray& content) {
+  ToolProcess process = {};
+  StrView state = Json_GetStr(object, "state");
+  for (u8 i = (u8)ProcessState::Running; i <= (u8)ProcessState::Killed; i++)
+    if (StrView_Eq(state, ProcessStateName((ProcessState)i)))
+      process.State = (ProcessState)i;
+  if (process.State == ProcessState::None) return process;
+  process.SessionId = Json_GetStr(object, "sessionId");
+  const JsonValue* code = Json_Get(object, "exitCode");
+  if (code && code->Kind == JsonKind::Number && code->Number >= -2147483648.0 &&
+      code->Number <= 2147483647.0 && (f64)(i32)code->Number == code->Number) {
+    process.ExitCode = (i32)code->Number;
+    process.HasExitCode = true;
+  }
+  u64 header = 0;
+  if (ReadRequiredU64(object, "headerBytes", &header) &&
+      header <= content.Data[0].Text.Length)
+    process.HeaderBytes = (u32)header;
+  return process;
+}
+
 void WriteMessage(StrBuf* out, const Message* message) {
   JsonWriter w;
   JsonWrite_Begin(&w, out);
@@ -235,6 +267,7 @@ void WriteMessage(StrBuf* out, const Message* message) {
     JsonWrite_String(&w, "toolCallId", message->ToolCallId);
     JsonWrite_String(&w, "toolName", message->ToolName);
     JsonWrite_Bool(&w, "isError", message->IsError);
+    JsonWrite_ToolProcess(&w, message->Process);
   }
   JsonWrite_End(&w);
 }
@@ -334,6 +367,7 @@ bool DecodeMessage(Arena* arena, const JsonValue* object, Message* out) {
         !ReadRequiredBool(object, "isError", &message.IsError)) {
       return false;
     }
+    message.Process = DecodeToolProcess(Json_Get(object, "process"), message.Content);
   }
   *out = message;
   return true;
@@ -388,6 +422,7 @@ Message CloneMessage(Arena* arena, const Message& source) {
   result.Provider = StrView_Dup(arena, source.Provider);
   result.ToolCallId = StrView_Dup(arena, source.ToolCallId);
   result.ToolName = StrView_Dup(arena, source.ToolName);
+  result.Process.SessionId = StrView_Dup(arena, source.Process.SessionId);
   return result;
 }
 
@@ -687,6 +722,22 @@ SessionResult SessionRecord_Decode(Arena* arena, StrView text, SessionRecord* ou
   }
   *out = record;
   return SessionResult_Ok(record.Seq);
+}
+
+void JsonWrite_ToolProcess(JsonWriter* w, const ToolProcess& process) {
+  if (process.State == ProcessState::None) return;
+  JsonWrite_Key(w, "process");
+  JsonWriter object;
+  JsonWrite_Begin(&object, w->Out);
+  if (process.SessionId.Length)
+    JsonWrite_String(&object, "sessionId", process.SessionId);
+  JsonWrite_String(&object, "state", ProcessStateName(process.State));
+  if (process.HasExitCode) {
+    JsonWrite_Key(&object, "exitCode");
+    StrBuf_AppendI64(w->Out, process.ExitCode);
+  }
+  if (process.HeaderBytes) JsonWrite_U64(&object, "headerBytes", process.HeaderBytes);
+  JsonWrite_End(&object);
 }
 
 Message Message_Clone(Arena* arena, const Message& source) { return CloneMessage(arena, source); }

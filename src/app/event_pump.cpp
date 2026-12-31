@@ -177,6 +177,7 @@ static void PumpHarnessEvent(HarnessEventPump* pump,
   replay.Tool.CallId = message->ToolCallId;
   replay.Tool.Name = message->ToolName;
   replay.Tool.Result.Content = message->Content;
+  replay.Tool.Result.Process = message->Process;
   replay.Tool.IsError = message->IsError;
   HarnessEventSink_Emit(pump->Sink, &replay);
 }

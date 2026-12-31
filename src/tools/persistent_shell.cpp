@@ -311,11 +311,30 @@ static WaitOutcome WaitForOutputLocked(PersistentShellManager* mgr,
   }
 }
 
+// The session id borrows from the slot.
+static ToolProcess SlotProcessLocked(const PersistentShellSlot* slot) {
+  StrView id = {slot->Id, slot->IdLen};
+  if (slot->Exited && !slot->Killed) return ToolProcess_Exited(id, slot->ExitCode);
+  ToolProcess process = {};
+  process.SessionId = id;
+  process.State = slot->Killed ? ProcessState::Killed : ProcessState::Running;
+  return process;
+}
+
+static void AppendStatus(StrBuf* text, const ToolProcess& process) {
+  if (process.State == ProcessState::Killed) {
+    StrBuf_AppendCStr(text, "killed");
+  } else if (process.State == ProcessState::Exited) {
+    StrBuf_AppendCStr(text, "exited (code ");
+    StrBuf_AppendI64(text, process.ExitCode);
+    StrBuf_AppendChar(text, ')');
+  } else {
+    StrBuf_AppendCStr(text, "running");
+  }
+}
+
 struct WatchedSummary {
-  StrView Id;
-  bool Exited;
-  bool Killed;
-  i32 ExitCode;
+  ToolProcess Process;
   u32 Unread;
 };
 
@@ -324,17 +343,9 @@ static void AppendWatchedSummaries(StrBuf* text, const char* header,
   StrBuf_AppendCStr(text, header);
   for (u32 i = 0; i < count; i++) {
     StrBuf_AppendChar(text, '\n');
-    StrBuf_Append(text, summaries[i].Id);
+    StrBuf_Append(text, summaries[i].Process.SessionId);
     StrBuf_AppendCStr(text, " | ");
-    if (summaries[i].Killed) {
-      StrBuf_AppendCStr(text, "killed");
-    } else if (summaries[i].Exited) {
-      StrBuf_AppendCStr(text, "exited (code ");
-      StrBuf_AppendI64(text, summaries[i].ExitCode);
-      StrBuf_AppendChar(text, ')');
-    } else {
-      StrBuf_AppendCStr(text, "running");
-    }
+    AppendStatus(text, summaries[i].Process);
     StrBuf_AppendCStr(text, " | unread=");
     StrBuf_AppendU64(text, summaries[i].Unread);
     StrBuf_AppendChar(text, 'B');
@@ -382,28 +393,42 @@ static void AppendTriggerLine(StrBuf* text, const WaitOutcome* outcome) {
   StrBuf_AppendChar(text, '\n');
 }
 
-static void AppendFormattedOutput(Arena* arena, StrBuf* text, StrView id,
-                                  bool exited, bool killed, i32 exitCode,
-                                  const WaitOutcome* trigger, StrView raw,
-                                  u64 dropped) {
+struct SessionOutput {
+  ToolProcess Process;
+  StrView Raw;
+  u64 Dropped;
+};
+
+// The process metadata lives in arena with the result; the raw bytes only in work.
+static SessionOutput TakeOutputLocked(Arena* arena, Arena* work,
+                                      PersistentShellSlot* slot) {
+  SessionOutput output = {};
+  output.Process = SlotProcessLocked(slot);
+  output.Process.SessionId = StrView_Dup(arena, output.Process.SessionId);
+  output.Raw = Ring_Drain(work, slot, &output.Dropped);
+  return output;
+}
+
+static void SetResultText(Arena* arena, ToolResult* out, const StrBuf* text) {
+  out->Content = Array_Make<Content>(arena, 1);
+  Array_Push(&out->Content, Content_Text(StrBuf_View(text)));
+}
+
+static void AppendFormattedOutput(Arena* arena, StrBuf* text,
+                                  SessionOutput* output,
+                                  const WaitOutcome* trigger) {
+  StrView raw = output->Raw;
   StrBuf_AppendCStr(text, "session_id: ");
-  StrBuf_Append(text, id);
+  StrBuf_Append(text, output->Process.SessionId);
   StrBuf_AppendCStr(text, "\nstatus: ");
-  if (killed) {
-    StrBuf_AppendCStr(text, "killed");
-  } else if (exited) {
-    StrBuf_AppendCStr(text, "exited (code ");
-    StrBuf_AppendI64(text, exitCode);
-    StrBuf_AppendChar(text, ')');
-  } else {
-    StrBuf_AppendCStr(text, "running");
-  }
+  AppendStatus(text, output->Process);
   StrBuf_AppendChar(text, '\n');
+  output->Process.HeaderBytes = text->Length;
   AppendTriggerLine(text, trigger);
 
-  if (dropped > 0) {
+  if (output->Dropped > 0) {
     StrBuf_AppendCStr(text, "[dropped ");
-    StrBuf_AppendU64(text, dropped);
+    StrBuf_AppendU64(text, output->Dropped);
     StrBuf_AppendCStr(text, " earlier bytes]\n");
   }
   if (!raw.Length) {
@@ -421,6 +446,32 @@ static void AppendFormattedOutput(Arena* arena, StrBuf* text, StrView id,
     Trunc_AppendKb(text, raw.Length);
     StrBuf_AppendCStr(text, " total)]");
   }
+}
+
+static void SetSessionResult(Arena* arena, ToolResult* out,
+                             SessionOutput* output,
+                             const WaitOutcome* trigger) {
+  StrBuf text = StrBuf_Make(arena, output->Raw.Length + 160);
+  AppendFormattedOutput(arena, &text, output, trigger);
+  SetResultText(arena, out, &text);
+  out->Process = output->Process;
+}
+
+// Ends the caller's active operation and releases the manager lock.
+static void FinishWaitLocked(PersistentShellManager* mgr,
+                             PersistentShellSlot* slot, Arena* arena,
+                             Arena* work, const WaitOutcome* trigger,
+                             ToolResult* out) {
+  SessionOutput output = TakeOutputLocked(arena, work, slot);
+  slot->ActiveOps--;
+  if (slot->Exited && slot->RingCount == 0 && !slot->Reaping &&
+      slot->ActiveOps == 0) {
+    ReapSlotLocked(mgr, slot, false);
+  } else {
+    Cond_Broadcast(&mgr->Cond);
+  }
+  Mutex_Unlock(&mgr->Lock);
+  SetSessionResult(arena, out, &output, trigger);
 }
 
 static bool ParseWaitMs(const ToolArgs* args, u32 defaultMs, u32* outMs,
@@ -599,13 +650,7 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
       if (count++) StrBuf_AppendChar(&text, '\n');
       StrBuf_Append(&text, StrView{s->Id, s->IdLen});
       StrBuf_AppendCStr(&text, " | ");
-      if (s->Exited) {
-        StrBuf_AppendCStr(&text, "exited (code ");
-        StrBuf_AppendI64(&text, s->ExitCode);
-        StrBuf_AppendChar(&text, ')');
-      } else {
-        StrBuf_AppendCStr(&text, "running");
-      }
+      AppendStatus(&text, SlotProcessLocked(s));
       StrBuf_AppendCStr(&text, " | elapsed=");
       StrBuf_AppendU64(&text, now >= s->StartedAtMs ? now - s->StartedAtMs : 0);
       StrBuf_AppendCStr(&text, "ms | unread=");
@@ -615,8 +660,7 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     }
     Mutex_Unlock(&mgr->Lock);
     if (count == 0) StrBuf_AppendCStr(&text, "(no active sessions)");
-    out->Content = Array_Make<Content>(arena, 1);
-    Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
+    SetResultText(arena, out, &text);
     return true;
   }
 
@@ -729,27 +773,9 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     WaitOutcome outcome =
         WaitForOutputLocked(mgr, slot, waitMs, true, &until, abort);
 
-    u64 dropped = 0;
-    StrView raw = Ring_Drain(&work, slot, &dropped);
-    bool exited = slot->Exited;
-    bool killed = slot->Killed;
-    i32 exitCode = slot->ExitCode;
-    StrView sidCopy = StrView_Dup(&work, StrView{slot->Id, slot->IdLen});
-
-    slot->ActiveOps--;
-    if (exited && slot->RingCount == 0 && !slot->Reaping && slot->ActiveOps == 0) {
-      ReapSlotLocked(mgr, slot, false);
-    } else {
-      Cond_Broadcast(&mgr->Cond);
-    }
-    Mutex_Unlock(&mgr->Lock);
-
-    StrBuf text = StrBuf_Make(arena, raw.Length + 160);
-    AppendFormattedOutput(arena, &text, sidCopy, exited, killed, exitCode,
-                          until.Count > 0 ? &outcome : nullptr, raw, dropped);
+    FinishWaitLocked(mgr, slot, arena, &work,
+                     until.Count > 0 ? &outcome : nullptr, out);
     ArenaRelease(&work);
-    out->Content = Array_Make<Content>(arena, 1);
-    Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
     return true;
   }
 
@@ -900,30 +926,18 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     for (u32 i = 0; i < watchCount; i++) {
       if ((i32)i == winnerIdx) continue;
       PersistentShellSlot* s = watched[i];
-      summaries[summaryCount++] = WatchedSummary{
-          StrView_Dup(&work, StrView{s->Id, s->IdLen}), s->Exited, s->Killed,
-          s->ExitCode, s->RingCount};
+      WatchedSummary* summary = &summaries[summaryCount++];
+      *summary = WatchedSummary{SlotProcessLocked(s), s->RingCount};
+      summary->Process.SessionId = StrView_Dup(&work, summary->Process.SessionId);
     }
 
-    StrView winnerSid = {};
-    StrView raw = {};
-    u64 dropped = 0;
-    bool winnerExited = false;
-    bool winnerKilled = false;
-    i32 winnerExitCode = 0;
-    if (winnerIdx >= 0) {
-      PersistentShellSlot* w = watched[winnerIdx];
-      raw = Ring_Drain(&work, w, &dropped);
-      winnerExited = w->Exited;
-      winnerKilled = w->Killed;
-      winnerExitCode = w->ExitCode;
-      winnerSid = StrView_Dup(&work, StrView{w->Id, w->IdLen});
-    }
+    SessionOutput output = {};
+    if (winnerIdx >= 0) output = TakeOutputLocked(arena, &work, watched[winnerIdx]);
 
     for (u32 i = 0; i < watchCount; i++) watched[i]->ActiveOps--;
     if (winnerIdx >= 0) {
       PersistentShellSlot* w = watched[winnerIdx];
-      if (winnerExited && w->RingCount == 0 && !w->Reaping &&
+      if (w->Exited && w->RingCount == 0 && !w->Reaping &&
           w->ActiveOps == 0) {
         ReapSlotLocked(mgr, w, false);
       }
@@ -931,10 +945,9 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     Cond_Broadcast(&mgr->Cond);
     Mutex_Unlock(&mgr->Lock);
 
-    StrBuf text = StrBuf_Make(arena, raw.Length + 256);
+    StrBuf text = StrBuf_Make(arena, output.Raw.Length + 256);
     if (winnerIdx >= 0) {
-      AppendFormattedOutput(arena, &text, winnerSid, winnerExited, winnerKilled,
-                            winnerExitCode, &outcome, raw, dropped);
+      AppendFormattedOutput(arena, &text, &output, &outcome);
       if (summaryCount > 0) {
         AppendWatchedSummaries(&text, "\nother watched sessions:", summaries,
                                summaryCount);
@@ -949,8 +962,8 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
                              summaryCount);
     }
     ArenaRelease(&work);
-    out->Content = Array_Make<Content>(arena, 1);
-    Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
+    SetResultText(arena, out, &text);
+    out->Process = output.Process;
     return true;
   }
 
@@ -972,20 +985,14 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
       StrBuf_AppendChar(err, '\'');
       return false;
     }
-    bool wasExited = slot->Exited;
-    i32 exitCode = slot->ExitCode;
-    u64 dropped = 0;
-    StrView raw = Ring_Drain(&work, slot, &dropped);
-    StrView sidCopy = StrView_Dup(&work, StrView{slot->Id, slot->IdLen});
-    ReapSlotLocked(mgr, slot, !wasExited);
+    SessionOutput output = TakeOutputLocked(arena, &work, slot);
+    bool running = output.Process.State == ProcessState::Running;
+    if (running) output.Process.State = ProcessState::Killed;
+    ReapSlotLocked(mgr, slot, running);
     Mutex_Unlock(&mgr->Lock);
 
-    StrBuf text = StrBuf_Make(arena, raw.Length + 128);
-    AppendFormattedOutput(arena, &text, sidCopy, wasExited, !wasExited, exitCode,
-                          nullptr, raw, dropped);
+    SetSessionResult(arena, out, &output, nullptr);
     ArenaRelease(&work);
-    out->Content = Array_Make<Content>(arena, 1);
-    Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
     return true;
   }
 
@@ -1011,27 +1018,9 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     WaitOutcome outcome =
         WaitForOutputLocked(mgr, slot, waitMs, false, &until, abort);
 
-    u64 dropped = 0;
-    StrView raw = Ring_Drain(&work, slot, &dropped);
-    bool exited = slot->Exited;
-    bool killed = slot->Killed;
-    i32 exitCode = slot->ExitCode;
-    StrView sidCopy = StrView_Dup(&work, StrView{slot->Id, slot->IdLen});
-
-    slot->ActiveOps--;
-    if (exited && slot->RingCount == 0 && !slot->Reaping && slot->ActiveOps == 0) {
-      ReapSlotLocked(mgr, slot, false);
-    } else {
-      Cond_Broadcast(&mgr->Cond);
-    }
-    Mutex_Unlock(&mgr->Lock);
-
-    StrBuf text = StrBuf_Make(arena, raw.Length + 160);
-    AppendFormattedOutput(arena, &text, sidCopy, exited, killed, exitCode,
-                          until.Count > 0 ? &outcome : nullptr, raw, dropped);
+    FinishWaitLocked(mgr, slot, arena, &work,
+                     until.Count > 0 ? &outcome : nullptr, out);
     ArenaRelease(&work);
-    out->Content = Array_Make<Content>(arena, 1);
-    Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
     return true;
   }
 
@@ -1103,27 +1092,9 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     WaitOutcome outcome =
         WaitForOutputLocked(mgr, slot, waitMs, true, &until, abort);
 
-    u64 dropped = 0;
-    StrView raw = Ring_Drain(&work, slot, &dropped);
-    bool exited = slot->Exited;
-    bool killed = slot->Killed;
-    i32 exitCode = slot->ExitCode;
-    StrView sidCopy = StrView_Dup(&work, StrView{slot->Id, slot->IdLen});
-
-    slot->ActiveOps--;
-    if (exited && slot->RingCount == 0 && !slot->Reaping && slot->ActiveOps == 0) {
-      ReapSlotLocked(mgr, slot, false);
-    } else {
-      Cond_Broadcast(&mgr->Cond);
-    }
-    Mutex_Unlock(&mgr->Lock);
-
-    StrBuf text = StrBuf_Make(arena, raw.Length + 160);
-    AppendFormattedOutput(arena, &text, sidCopy, exited, killed, exitCode,
-                          until.Count > 0 ? &outcome : nullptr, raw, dropped);
+    FinishWaitLocked(mgr, slot, arena, &work,
+                     until.Count > 0 ? &outcome : nullptr, out);
     ArenaRelease(&work);
-    out->Content = Array_Make<Content>(arena, 1);
-    Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
     return true;
   }
 

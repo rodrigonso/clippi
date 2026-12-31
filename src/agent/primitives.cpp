@@ -161,6 +161,7 @@ void RunOne(AgentPreparedTool* prepared, Arena* arena,
       prepared->Resolved->Ctx, arena, call->ToolId, &prepared->Args,
       prepared->Abort, &updates, &result, &error);
   acceptingUpdates = false;
+  prepared->Process = result.Process;
   if (ok) {
     prepared->Result = result.Content;
     prepared->Terminate = result.Terminate;
@@ -218,6 +219,7 @@ void FinalizeOne(Arena* arena, AgentPreparedTool* prepared,
   outcome.Content = prepared->Result;
   outcome.IsError = prepared->IsError;
   outcome.Terminate = prepared->Terminate;
+  outcome.Process = prepared->Process;
   if (hooks && hooks->AfterTool)
     hooks->AfterTool(hooks->User, arena, prepared->Call->ToolName,
                      prepared->Call->ToolId, &prepared->Args, &outcome);
@@ -229,12 +231,14 @@ void FinalizeOne(Arena* arena, AgentPreparedTool* prepared,
   call.Content = outcome.Content;
   call.IsError = outcome.IsError;
   call.Terminate = outcome.Terminate;
+  call.Process = outcome.Process;
   *out = call;
 
   if (events && events->OnEnd) {
     ToolResult result = {};
     result.Content = call.Content;
     result.Terminate = call.Terminate;
+    result.Process = call.Process;
     events->OnEnd(events->User, call.ToolCallId, call.ToolName, &result,
                   call.IsError);
   }
@@ -469,6 +473,7 @@ Message AgentToolResult_Materialize(const AgentToolCallResult* result) {
   message.ToolCallId = result->ToolCallId;
   message.ToolName = result->ToolName;
   message.IsError = result->IsError;
+  message.Process = result->Process;
   message.Timestamp = NowMillis();
   return message;
 }

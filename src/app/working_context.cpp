@@ -769,6 +769,37 @@ bool ParseAndValidateContext(const WorkingContextExtension* state,
   return true;
 }
 
+// context.json omits process metadata, so edited results take it from the originals.
+void ReattachProcesses(Arena* arena, const Array<Message>& originals,
+                       Array<Message>* edited) {
+  for (u32 i = 0; i < edited->Count; i++) {
+    Message& msg = edited->Data[i];
+    if (msg.Kind != Role::ToolResult || msg.Process.State != ProcessState::None) continue;
+    StrView text = msg.Content.Count ? msg.Content.Data[0].Text : StrView{};
+    const Message* match = nullptr;
+    u32 matches = 0;
+    bool headerKept = false;
+    for (u32 o = 0; o < originals.Count && !headerKept; o++) {
+      const Message& original = originals.Data[o];
+      if (original.Kind != Role::ToolResult ||
+          !StrView_Eq(original.ToolCallId, msg.ToolCallId) ||
+          !StrView_Eq(original.ToolName, msg.ToolName))
+        continue;
+      match = &original;
+      matches++;
+      u32 header = original.Process.HeaderBytes;
+      headerKept = header && original.Content.Count &&
+                   header <= original.Content.Data[0].Text.Length &&
+                   StrView_StartsWith(text, {original.Content.Data[0].Text.Data, header});
+    }
+    // Some providers reuse call ids; without its header a reused id is ambiguous.
+    if (!headerKept && matches != 1) continue;
+    msg.Process = match->Process;
+    msg.Process.SessionId = StrView_Dup(arena, match->Process.SessionId);
+    if (!headerKept) msg.Process.HeaderBytes = 0;
+  }
+}
+
 StrView MakeTempContextPath(Arena* arena) {
   StrBuf path = StrBuf_Make(arena, 256);
 #if defined(_WIN32)
@@ -826,17 +857,12 @@ bool ShouldHandoff(const WorkingContextExtension* state, const Array<Message>& m
   return false;
 }
 
-u32 PersistentShellHeaderBytes(StrView text) {
-  if (!StrView_StartsWith(text, SVL("session_id: "))) return 0;
-  const char* line = (const char*)memchr(text.Data, '\n', text.Length);
-  if (!line) return 0;
-  u32 offset = (u32)(line - text.Data) + 1;
-  StrView status = {text.Data + offset, text.Length - offset};
-  constexpr StrView running = SVL("status: running\n");
-  constexpr StrView exited = SVL("status: exited (code 0)\n");
-  if (StrView_StartsWith(status, running)) return offset + running.Length;
-  if (StrView_StartsWith(status, exited)) return offset + exited.Length;
-  return 0;
+// Bytes a shortened persistent_shell result keeps; 0 when it is not known to be healthy.
+u32 KeptHeaderBytes(const ToolProcess& process, StrView text) {
+  bool healthy = process.State == ProcessState::Running ||
+                 (process.State == ProcessState::Exited && process.HasExitCode &&
+                  process.ExitCode == 0);
+  return healthy && process.HeaderBytes <= text.Length ? process.HeaderBytes : 0;
 }
 
 struct Observation {
@@ -909,7 +935,7 @@ bool MaskOldOutputs(WorkingContextExtension* state, Arena* arena,
     StrView text = msg.Content.Data[0].Text;
     u32 headerBytes = 0;
     if (StrView_EqCStr(msg.ToolName, "persistent_shell")) {
-      headerBytes = PersistentShellHeaderBytes(text);
+      headerBytes = KeptHeaderBytes(msg.Process, text);
       if (!headerBytes && keepTokens) continue;
     }
     if (recent < keepTokens) {
@@ -932,7 +958,8 @@ bool MaskOldOutputs(WorkingContextExtension* state, Arena* arena,
   StrView prefix = RetrievalPrefix(arena, path, powerShell);
   for (u32 i = 0; i < outputs.Count; i++) {
     const Observation& output = outputs.Data[i];
-    Content& content = messages->Data[output.MessageIndex].Content.Data[0];
+    Message& msg = messages->Data[output.MessageIndex];
+    Content& content = msg.Content.Data[0];
     StrBuf notice = StrBuf_Make(arena, output.HeaderBytes + path.Length + overhead);
     StrBuf_Append(&notice, StrView{content.Text.Data, output.HeaderBytes});
     StrBuf_Append(&notice, prefix);
@@ -943,6 +970,7 @@ bool MaskOldOutputs(WorkingContextExtension* state, Arena* arena,
         ? ";[Console]::OpenStandardOutput().Write($r.ReadBytes($n),0,$n)}finally{$r.Dispose()}]"
         : " 2>/dev/null]");
     content = Content_Text(StrBuf_View(&notice));
+    msg.Process.HeaderBytes = output.HeaderBytes;
   }
   StripMismatchedSignatures(Array_Last(&outputs)->MessageIndex, messages);
   return true;
@@ -1208,6 +1236,7 @@ SessionResult HookPrepareNextTurn(void* user, Arena* arena,
   if (changed) error = StrBuf_Make(arena, 256);
   if (changed && read == FileIoResult::Success &&
       ParseAndValidateContext(state, arena, diskText, &context->ToolResults, &edited, &error)) {
+    ReattachProcesses(arena, current, &edited);
     StripMismatchedSignatures(UnchangedPrefixCount(current, edited), &edited);
     u32 beforeTokens =
         AgentContext_EstimateContextTokens(current.Data, current.Count);

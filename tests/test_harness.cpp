@@ -1293,6 +1293,11 @@ static bool SnapshotMessageEq(const Message& actual, const Message& expected) {
       !StrView_Eq(actual.Provider, expected.Provider) ||
       !StrView_Eq(actual.ToolCallId, expected.ToolCallId) ||
       !StrView_Eq(actual.ToolName, expected.ToolName) ||
+      !StrView_Eq(actual.Process.SessionId, expected.Process.SessionId) ||
+      actual.Process.State != expected.Process.State ||
+      actual.Process.HasExitCode != expected.Process.HasExitCode ||
+      actual.Process.ExitCode != expected.Process.ExitCode ||
+      actual.Process.HeaderBytes != expected.Process.HeaderBytes ||
       actual.Content.Count != expected.Content.Count)
     return false;
   for (u32 i = 0; i < actual.Content.Count; i++) {
@@ -1329,7 +1334,8 @@ static bool SnapshotIsOwned(const Arena* arena, const AgentTranscriptSnapshot& s
                           sizeof(Content) * message.Content.Count))
       return false;
     StrView fields[] = {message.ErrorMessage, message.Model, message.Provider,
-                        message.ToolCallId, message.ToolName};
+                        message.ToolCallId, message.ToolName,
+                        message.Process.SessionId};
     for (StrView field : fields)
       if (!SnapshotArenaOwns(arena, field.Data, field.Length)) return false;
     for (u32 j = 0; j < message.Content.Count; j++) {
@@ -1462,6 +1468,7 @@ static void TestHarnessTranscriptOwnership() {
   expected[1].Content.Data[2].Signature = SVL("tool-item");
   expected[2] = Message_ToolResult(&arena, SVL("owned-call"), SVL("echo"),
                                    SVL("owned tool result"), true);
+  expected[2].Process = {SVL("owned-session"), 3, 5, ProcessState::Exited, true};
   Array_Push(&expected[2].Content, Content_Image(SVL("cmVzdWx0"), SVL("image/jpeg")));
   DurableId head = harness.Reduction.HeadId;
   for (u32 i = 0; i < 3; i++) head = AppendSnapshotMessage(&harness, head, expected[i]);
@@ -1479,7 +1486,7 @@ static void TestHarnessTranscriptOwnership() {
   for (u32 i = 1; i < harness.Records.Count; i++) {
     Message& source = harness.Records.Data[i].MessageEntry.Value;
     StrView fields[] = {source.ErrorMessage, source.Model, source.Provider,
-                        source.ToolCallId, source.ToolName};
+                        source.ToolCallId, source.ToolName, source.Process.SessionId};
     for (StrView field : fields)
       if (field.Length) memset((void*)field.Data, '!', field.Length);
     for (u32 j = 0; j < source.Content.Count; j++) {

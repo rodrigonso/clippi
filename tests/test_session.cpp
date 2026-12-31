@@ -183,6 +183,69 @@ static void TestRecordCodec(Arena* arena) {
   CHECK_ALL(decoded.Kind == SessionRecordKind::Leaf, DurableId_Eq(decoded.LeafEntry.LeafId, TestId(1)));
 }
 
+static void TestToolProcessCodec(Arena* arena) {
+  SessionRecord record = BaseRecord(TestId(1), 2, 20, SessionRecordKind::Message);
+  record.MessageEntry.ParentId = TestId(1);
+  record.MessageEntry.Value = Message_ToolResult(
+      arena, SVL("call-1"), SVL("persistent_shell"), SVL("header\nbody"), false);
+  record.MessageEntry.Value.Timestamp = 5;
+  auto encode = [&](ToolProcess process) {
+    record.MessageEntry.Value.Process = process;
+    StrBuf text = StrBuf_Make(arena, 512);
+    CHECK(SessionResult_IsOk(SessionRecord_Encode(&text, &record)));
+    return StrBuf_View(&text);
+  };
+  auto decode = [&](StrView text) {
+    SessionRecord decoded = {};
+    CHECK(SessionResult_IsOk(SessionRecord_Decode(arena, text, &decoded)));
+    CHECK(StrView_EqCStr(decoded.MessageEntry.Value.Content.Data[0].Text, "header\nbody"));
+    return decoded.MessageEntry.Value.Process;
+  };
+
+  StrView legacy = encode({});
+  CHECK_ALL(!StrView_Contains(legacy, "process"), decode(legacy).State == ProcessState::None);
+
+  struct Case {
+    ToolProcess Process;
+    const char* Json;
+  } cases[] = {
+      {{SVL("ps-1"), 0, 7, ProcessState::Running, false},
+       "\"process\":{\"sessionId\":\"ps-1\",\"state\":\"running\",\"headerBytes\":7}"},
+      {{SVL("ps-1"), 0, 7, ProcessState::Exited, true},
+       "\"process\":{\"sessionId\":\"ps-1\",\"state\":\"exited\",\"exitCode\":0,\"headerBytes\":7}"},
+      {{{}, -1073741819, 0, ProcessState::Exited, true},
+       "\"process\":{\"state\":\"exited\",\"exitCode\":-1073741819}"},
+      {{{}, 0, 0, ProcessState::Killed, false}, "\"process\":{\"state\":\"killed\"}"},
+  };
+  for (const Case& test : cases) {
+    StrView text = encode(test.Process);
+    CHECK(StrView_Contains(text, test.Json));
+    ToolProcess actual = decode(text);
+    CHECK_ALL(StrView_Eq(actual.SessionId, test.Process.SessionId),
+              actual.State == test.Process.State,
+              actual.HasExitCode == test.Process.HasExitCode,
+              actual.ExitCode == test.Process.ExitCode,
+              actual.HeaderBytes == test.Process.HeaderBytes);
+  }
+
+  // Metadata from a newer or damaged log is dropped; the record still loads.
+  auto patched = [&](const char* process) {
+    constexpr StrView at = SVL("\"isError\":false");
+    StrBuf text = StrBuf_Make(arena, legacy.Length + 128);
+    for (u32 i = 0; i < legacy.Length; i++) {
+      StrBuf_AppendChar(&text, legacy.Data[i]);
+      if (StrView_EndsWith(StrBuf_View(&text), at)) StrBuf_AppendCStr(&text, process);
+    }
+    return decode(StrBuf_View(&text));
+  };
+  CHECK(patched(",\"process\":7").State == ProcessState::None);
+  CHECK(patched(",\"process\":{\"state\":\"paused\"}").State == ProcessState::None);
+  ToolProcess damaged = patched(
+      ",\"process\":{\"state\":\"exited\",\"exitCode\":1.5,\"headerBytes\":999}");
+  CHECK_ALL(damaged.State == ProcessState::Exited, !damaged.HasExitCode,
+            damaged.HeaderBytes == 0);
+}
+
 static void TestRecordClone() {
   Arena scratch = ArenaCreate();
   Arena dest = ArenaCreate();
@@ -1404,6 +1467,7 @@ void TestSession() {
   Arena arena = ArenaCreate();
   TestDurableIds();
   TestRecordCodec(&arena);
+  TestToolProcessCodec(&arena);
   TestRecordClone();
   TestRecordValidation(&arena);
   TestReducer(&arena);

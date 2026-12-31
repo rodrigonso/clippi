@@ -42,6 +42,7 @@ void OwnMutableMessage(Arena* arena, Message* message) {
   message->Provider = MutableText(arena, message->Provider);
   message->ToolCallId = MutableText(arena, message->ToolCallId);
   message->ToolName = MutableText(arena, message->ToolName);
+  message->Process.SessionId = MutableText(arena, message->Process.SessionId);
 }
 
 void OwnMutableMessages(Arena* arena, Array<Message>* messages) {

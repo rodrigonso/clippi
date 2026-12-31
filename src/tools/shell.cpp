@@ -586,6 +586,10 @@ static bool ShellExec(void* ctx, Arena* arena, StrView id,
     StrBuf_AppendI64(&text, r.ExitCode);
     failed = true;
   }
+  if ((abort && Atomic_LoadI32(abort)) || r.TimedOut)
+    out->Process.State = ProcessState::Killed;
+  else if (!failure.Length)
+    out->Process = ToolProcess_Exited({}, r.ExitCode);
   ArenaRelease(&capture.Snapshot);
   ArenaRelease(&work);
   if (failed) {

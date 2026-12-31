@@ -168,6 +168,7 @@ SessionResult AgentEventJson_Write(StrBuf* out, const AgentHarnessEvent* event) 
       WriteToolIdentity(&w, event);
       JsonWrite_Bool(&w, "isError", event->Tool.IsError);
       WriteToolContent(&w, &event->Tool.Result);
+      JsonWrite_ToolProcess(&w, event->Tool.Result.Process);
       break;
     case AgentHarnessEventKind::TransientRetryStart:
       JsonWrite_String(&w, "type", SVL("retry_start"));

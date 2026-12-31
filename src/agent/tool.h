@@ -8,6 +8,7 @@
 struct ToolResult {
   ContentArray Content;
   bool Terminate;
+  ToolProcess Process;
 };
 
 struct ToolArgs {
