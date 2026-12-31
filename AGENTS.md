@@ -115,12 +115,14 @@ stateless wire adapters (`src/llm/wire/`) — `openai-responses` (including
 ChatGPT Codex dialect), `openai-completions`, `anthropic-messages`, and
 `google-gemini` — live in `clippi_core` with no network dependencies and share
 a single transport (`src/llm/client.{h,cpp}`). Provider and model metadata come
-from a 3-layer `Catalog` (`src/llm/catalog.{h,cpp}`): built-in providers
+from a 4-layer `Catalog` (`src/llm/catalog.{h,cpp}`): built-in providers
 (OpenRouter, OpenAI, ChatGPT/Codex, Anthropic, Google, Ollama, LM Studio,
 Groq, xAI, DeepSeek, Mistral, Together, Fireworks, DeepInfra, Cerebras,
-Perplexity), cached model listings (`~/.clippi/models/<provider>.json`), and
-custom `"providers"` in `settings.json`. Thinking signatures
-(`Content::Signature`) are replayed only when the assistant message's wire,
+Perplexity), models.dev (`~/.clippi/models/catalog.json`), cached model listings
+(`~/.clippi/models/<provider>.json`), and custom `"providers"` in
+`settings.json`. The models.dev file is untrusted: it may only add models the
+built-ins lack, never providers, URLs, wires, auth, or key variables. Thinking
+signatures (`Content::Signature`) are replayed only when the assistant message's wire,
 provider, and model match the active request, and effort `ultra` is sent as
 `max` outside ChatGPT Codex.
 
@@ -135,8 +137,9 @@ provider, and model match the active request, and effort `ultra` is sent as
   `ConfigFile_WriteAtomic`, which writes a sibling temp file and removes it on
   every failure path -- use it instead of writing config in place.
 - Model catalogs: `~/.clippi/models/<provider>.json` caches live `/models`
-  listings. Resolve models through `Catalog_ResolveModel` so they inherit
-  provider defaults, context windows, and effort tiers.
+  listings, and `clippi models sync` (`src/app/models_sync.{h,cpp}`) writes a
+  trimmed models.dev `catalog.json` beside them. Resolve models through
+  `Catalog_ResolveModel` so they inherit provider defaults, context windows, and effort tiers.
 - Auth & secrets: `src/auth/resolve.{h,cpp}` resolves credentials in order:
   provider `apiKey` ref (`{"env": ...}` / `{"keychain": ...}`) → env vars →
   OS keychain (falling back to `~/.clippi/auth.json` on headless machines) →

@@ -150,8 +150,8 @@ bool ResolvePromptAuth(AgentHarness* harness, volatile i32* abort) {
 
 void AppCatalog_Init(Catalog* catalog, Arena* arena, StrView dataRoot) {
   Catalog_Init(catalog, arena);
-  // Before the overlays: models.dev lists general variables such as GITHUB_TOKEN
-  // that child tools need.
+  // Before the overlays, so a cached file can never choose which variables child
+  // tools lose.
   Auth_RegisterCatalogEnvNames(catalog);
   if (dataRoot.Length) Catalog_LoadCachedOverlays(catalog, dataRoot);
 }

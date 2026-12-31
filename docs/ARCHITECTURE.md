@@ -10,7 +10,7 @@ src/
   session/  append-only v2 JSONL/memory session tree + reducer
   agent/    AgentHarness, turn driver, permissions, AgentHookChain, event JSON
   prompts/  {{placeholder}} expansion for embedded prompts/*.md
-  llm/      model types, 3-layer catalog, 4 wire adapters (wire/), retry policy, LlmClient
+  llm/      model types, 4-layer catalog, 4 wire adapters (wire/), retry policy, LlmClient
   net/      libcurl streaming/fetch HTTP client
   auth/     OS keychain + auth.json fallback, secret registry, auth resolver, ChatGPT device-code OAuth
   tools/    shell, persistent_shell, ask_user, process exec + per-OS sandbox, fs/glob/truncate
@@ -34,11 +34,13 @@ tests/      offline-by-default test runner (tests/suites.txt)
 - **Sessions & hooks:** v2 append-only JSONL tree (`--no-session` uses the same
   in-memory repository). Parallel tool execution on isolated worker arenas;
   features attach as app extensions via `AgentHookChain`.
-- **Four wire protocols & 3-layer catalog:** `openai-responses` (including
+- **Four wire protocols & 4-layer catalog:** `openai-responses` (including
   ChatGPT Codex), `openai-completions`, `anthropic-messages`, and
   `google-gemini` share one `LlmClient` transport. Providers and models come
-  from built-ins, cached model listings (`~/.clippi/models/<provider>.json`),
-  and custom `settings.json` `"providers"`.
+  from built-ins, models.dev (`~/.clippi/models/catalog.json`, written by
+  `clippi models sync`), cached model listings
+  (`~/.clippi/models/<provider>.json`), and custom `settings.json` `"providers"`.
+  The models.dev file is untrusted: it only adds models the built-ins lack.
 
 ## Application runtime
 

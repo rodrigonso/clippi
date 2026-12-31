@@ -10,6 +10,7 @@
 #include "app/dream.h"
 #include "app/frontend.h"
 #include "app/hook_config.h"
+#include "app/models_sync.h"
 #include "app/project_trust.h"
 #include "app/prompt_context.h"
 #include "app/session_switch.h"
@@ -109,7 +110,9 @@ static void PrintHelp() {
       "Clippi - a tiny memory-efficient coding agent\n\n"
       "Usage: clippi [options]\n"
       "       clippi upgrade [--version X.Y.Z]\n"
-      "                    Install the newest (or given) release over this copy\n\n"
+      "                    Install the newest (or given) release over this copy\n"
+      "       clippi models sync\n"
+      "                    Download model limits and capabilities from models.dev\n\n"
       "  --provider <id>   Override the configured provider for this run only\n"
       "  -m <model>        Override the configured model for this run only\n"
       "  --effort <none|low|medium|high|xhigh|max|ultra>\n"
@@ -154,7 +157,8 @@ static void PrintHelp() {
       "(e.g. OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY).\n"
       "Interactive commands: /session, /name, /sessions, /resume, /tree,\n"
       "/checkout, /fork, /trust, /reload, /memory, /dream, /debug,\n"
-      "/auth, /model, /permissions, /skill:<name>, /clear, /exit.\n");
+      "/theme, /auth, /model, /handoff, /permissions, /skill:<name>, /clear,\n"
+      "/exit.\n");
 }
 
 int main(int argc, char** argv) {
@@ -175,6 +179,15 @@ int main(int argc, char** argv) {
   }
   if (parsed == CliParseStatus::Upgrade) {
     return RunUpgrade(&arena, cli.UpgradeVersion);
+  }
+  if (parsed == CliParseStatus::ModelsSync) {
+    signal(SIGINT, OnSigint);
+    Http_GlobalInit();
+    StrBuf message = StrBuf_Make(&arena, 256);
+    bool synced = ModelsSync_Run(&arena, Fs_Parent(AppSettings_DefaultPath(&arena)),
+                                 nullptr, nullptr, &cliInterrupt, &message);
+    fprintf(synced ? stdout : stderr, "%.*s\n", (int)message.Length, message.Data);
+    return synced ? 0 : 1;
   }
   if (parsed != CliParseStatus::Ok) {
     fprintf(stderr, "%.*s\n", (int)cliError.Length, cliError.Data);

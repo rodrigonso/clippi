@@ -102,7 +102,7 @@ const AppCommandSpec kCommands[] = {
      AppCommandArgumentPolicy::None, AppCommandConcurrency::QueueAfterTurn,
      NO_SUBCMDS, false, false},
     {AppCommandKind::Memory, SVL("memory"), {},
-     SVL("Show, lint, restore, or turn the memory wiki on and off"),
+     SVL("Show, restore, or turn the memory wiki on and off"),
      SVL("Usage: /memory [on|off|restore]"),
      AppCommandArgumentPolicy::Optional, AppCommandConcurrency::Immediate,
      SUBCMDS(kMemorySubcommands), false, false},

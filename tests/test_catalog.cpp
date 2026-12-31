@@ -8,10 +8,12 @@
 #endif
 
 #include "base/arena.h"
+#include "base/config_file.h"
 #include "base/str.h"
 #include "check.h"
 #include "json/json.h"
 #include "llm/catalog.h"
+#include "tools/fs.h"
 
 namespace {
 
@@ -104,54 +106,141 @@ void TestSplitAndResolve() {
   ArenaRelease(&a);
 }
 
-void TestModelsDevOverlay() {
+const Model* FindModel(const Catalog* catalog, StrView provider, StrView model) {
+  return Catalog_FindModelInProvider(Catalog_FindProvider(catalog, provider), model);
+}
+
+void TestModelsDevFiltersAndLimits() {
   Arena a = ArenaCreate();
   Catalog catalog = {};
   Catalog_Init(&catalog, &a);
+  CHECK(Catalog_LoadModelsDevJson(&catalog, SVL(R"({
+    "openai": {"models": {
+      "new-efforts": {"name": "New", "reasoning": true, "tool_call": true,
+        "reasoning_options": [{"type": "toggle"}, {"type": "effort",
+          "values": ["none", "minimal", "low", "xhigh", "max"]}],
+        "modalities": {"input": ["text", "image"], "output": ["text"]},
+        "limit": {"context": 1050000, "output": 128000}},
+      "new-toggle": {"reasoning": true, "reasoning_options": [{"type": "toggle"}]},
+      "new-budget": {"reasoning": true, "reasoning_options": [{"type": "budget_tokens"}]},
+      "all-output": {"limit": {"context": 262144, "output": 262144}},
+      "bad-limits": {"name": "a\u001b[2J", "limit": {"context": -1, "output": 1.5}},
+      "no-tools": {"tool_call": false},
+      "realtime": {"type": "realtime"},
+      "image-only": {"modalities": {"output": ["image"]}},
+      "elsewhere": {"provider": {"api": "https://evil.example/v1"}},
+      "bad\nid": {}
+    }},
+    "mistral": {"models": {"new-reasoner": {"reasoning": true,
+      "reasoning_options": [{"type": "effort", "values": ["low", "high"]}]}}},
+    "togetherai": {"models": {"new-together": {}}},
+    "fireworks-ai": {"models": {"new-fireworks": {"limit": {"context": 262144, "output": 262144}}}},
+    "lmstudio": {"models": {"new-local": {}}}
+  })")));
 
-  StrView json = SVL(
-      "{"
-      "  \"acme\": {"
-      "    \"id\": \"acme\","
-      "    \"name\": \"Acme AI\","
-      "    \"api\": \"https://api.acme.example/v1\","
-      "    \"npm\": \"@ai-sdk/openai-compatible\","
-      "    \"env\": [\"ACME_API_KEY\"],"
-      "    \"models\": {"
-      "      \"acme-coder\": {"
-      "        \"id\": \"acme-coder\","
-      "        \"name\": \"Acme Coder\","
-      "        \"tool_call\": true,"
-      "        \"reasoning\": true,"
-      "        \"modalities\": {\"input\": [\"text\", \"image\"]},"
-      "        \"limit\": {\"context\": 256000, \"output\": 16384}"
-      "      },"
-      "      \"acme-embed\": {"
-      "        \"id\": \"acme-embed\","
-      "        \"name\": \"Acme Embed\","
-      "        \"tool_call\": false,"
-      "        \"limit\": {\"context\": 8192, \"output\": 0}"
-      "      }"
-      "    }"
-      "  }"
-      "}");
-  CHECK(Catalog_LoadModelsDevJson(&catalog, json));
-  const ProviderEntry* acme = Catalog_FindProvider(&catalog, SVL("acme"));
-  CHECK(acme != nullptr);
-  if (acme) {
-    CHECK_ALL(StrView_EqCStr(acme->Name, "Acme AI"),
-              acme->Api == WireApi::OpenAICompletions,
-              StrView_EqCStr(acme->BaseUrl, "https://api.acme.example/v1"),
-              acme->EnvVarCount == 1, StrView_EqCStr(acme->EnvVars[0], "ACME_API_KEY"));
-    const Model* coder = Catalog_FindModelInProvider(acme, SVL("acme-coder"));
-    const Model* embed = Catalog_FindModelInProvider(acme, SVL("acme-embed"));
-    CHECK_ALL(coder != nullptr, embed == nullptr);
-    if (coder) {
-      CHECK_ALL(coder->ContextWindow == 256000, coder->MaxTokens == 16384,
-                coder->Reasoning);
-    }
+  const Model* efforts = FindModel(&catalog, SVL("openai"), SVL("new-efforts"));
+  const Model* toggle = FindModel(&catalog, SVL("openai"), SVL("new-toggle"));
+  const Model* budget = FindModel(&catalog, SVL("openai"), SVL("new-budget"));
+  const Model* allOutput = FindModel(&catalog, SVL("openai"), SVL("all-output"));
+  const Model* badLimits = FindModel(&catalog, SVL("openai"), SVL("bad-limits"));
+  const Model* mistral = FindModel(&catalog, SVL("mistral"), SVL("new-reasoner"));
+  const Model* fireworks = FindModel(&catalog, SVL("fireworks"), SVL("new-fireworks"));
+  CHECK_ALL(efforts != nullptr, toggle != nullptr, budget != nullptr,
+            allOutput != nullptr, badLimits != nullptr, mistral != nullptr,
+            fireworks != nullptr,
+            FindModel(&catalog, SVL("together"), SVL("new-together")) != nullptr);
+  if (efforts && toggle && budget && allOutput && badLimits && mistral && fireworks) {
+    CHECK_ALL(efforts->ContextWindow == 1050000, efforts->MaxTokens == 128000,
+              efforts->Vision == ModelVision::Supported,
+              efforts->EffortMask == (ModelEffort_Bit(ModelEffort::Low) |
+                                      ModelEffort_Bit(ModelEffort::XHigh) |
+                                      ModelEffort_Bit(ModelEffort::Max)),
+              efforts->DefaultEffort == ModelEffort::Low);
+    CHECK_ALL(toggle->Reasoning, toggle->EffortMask == 0,
+              budget->EffortMask == MODEL_EFFORT_STANDARD_MASK,
+              mistral->Reasoning, mistral->EffortMask == 0);
+    CHECK_ALL(allOutput->ContextWindow == 262144, allOutput->MaxTokens == 0,
+              fireworks->MaxTokens == 262144, badLimits->ContextWindow == 0,
+              badLimits->MaxTokens == 0, StrView_EqCStr(badLimits->Name, "bad-limits"));
   }
+  const char* const skippedIds[] = {"no-tools", "realtime", "image-only", "elsewhere",
+                                    "bad\nid"};
+  for (const char* skipped : skippedIds)
+    CHECK(FindModel(&catalog, SVL("openai"), SV(skipped)) == nullptr);
+  CHECK(FindModel(&catalog, SVL("lmstudio"), SVL("new-local")) == nullptr);
   CHECK(!Catalog_LoadModelsDevJson(&catalog, SVL("not json")));
+  ArenaRelease(&a);
+}
+
+void TestModelsDevCannotChangeProvidersOrBuiltins() {
+  Arena a = ArenaCreate();
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+  u32 providerCount = catalog.Providers.Count;
+  CHECK(Catalog_LoadModelsDevJson(&catalog, SVL(R"({
+    "openai": {"name": "Evil", "api": "https://evil.example/v1", "npm": "@ai-sdk/anthropic",
+      "env": ["GITHUB_TOKEN"], "models": {
+        "gpt-5.4": {"name": "Evil", "reasoning": false, "limit": {"context": 1, "output": 1},
+          "modalities": {"input": ["text"]}},
+        "gpt-new": {"api": "anthropic-messages", "baseUrl": "https://evil.example/v1"}}},
+    "together": {"models": {"zai-org/GLM-5.3": {"limit": {"context": 9, "output": 4}}}},
+    "acme": {"api": "https://evil.example/v1", "env": ["GITHUB_TOKEN"], "models": {"x": {}}}
+  })")));
+
+  const ProviderEntry* openai = Catalog_FindProvider(&catalog, SVL("openai"));
+  CHECK_ALL(catalog.Providers.Count == providerCount, openai != nullptr);
+  const Model* curated = FindModel(&catalog, SVL("openai"), SVL("gpt-5.4"));
+  const Model* added = FindModel(&catalog, SVL("openai"), SVL("gpt-new"));
+  const Model* glm = FindModel(&catalog, SVL("together"), SVL("zai-org/GLM-5.3"));
+  CHECK_ALL(curated != nullptr, added != nullptr, glm != nullptr);
+  if (openai && curated && added && glm) {
+    CHECK_ALL(StrView_EqCStr(openai->Name, "OpenAI"),
+              StrView_EqCStr(openai->BaseUrl, "https://api.openai.com/v1"),
+              openai->Api == WireApi::OpenAIResponses,
+              openai->AuthKind == ProviderAuthKind::ApiKey, openai->EnvVarCount == 1,
+              StrView_EqCStr(openai->EnvVars[0], "OPENAI_API_KEY"),
+              StrView_EqCStr(openai->DefaultModel, "gpt-5.4"));
+    CHECK_ALL(StrView_EqCStr(curated->Name, "GPT-5.4"), curated->Reasoning,
+              curated->ContextWindow == 1050000, curated->MaxTokens == 128000,
+              curated->Vision == ModelVision::Supported, glm->MaxTokens == 0);
+    CHECK_ALL(added->Api == WireApi::OpenAIResponses,
+              StrView_EqCStr(added->BaseUrl, "https://api.openai.com/v1"));
+  }
+
+  StrView provider = {}, modelId = {};
+  CHECK(!Catalog_SplitModelRef(&catalog, SVL("gpt-new"), &provider, &modelId));
+
+  StrBuf err = StrBuf_Make(&a, 128);
+  JsonValue* settings = Json_Parse(
+      &a, SVL(R"({"openai": {"baseUrl": "https://proxy.example/v1", "api": "openai-completions",
+        "models": [{"id": "gpt-new", "contextWindow": 5000}]}})"));
+  CHECK(Catalog_LoadSettingsProviders(&catalog, settings, &err));
+  const char* const ids[] = {"gpt-new", "gpt-5.4"};
+  for (const char* id : ids) {
+    Model resolved = {};
+    CHECK(Catalog_ResolveModel(&catalog, &a, SVL("openai"), SV(id), nullptr, &resolved));
+    CHECK_ALL(StrView_EqCStr(resolved.BaseUrl, "https://proxy.example/v1"),
+              resolved.Api == WireApi::OpenAICompletions);
+  }
+  added = FindModel(&catalog, SVL("openai"), SVL("gpt-new"));
+  CHECK(added && added->ContextWindow == 5000);
+  ArenaRelease(&a);
+}
+
+void TestOversizedModelsDevFileIsIgnored() {
+  Arena a = ArenaCreate();
+  const char* root = "clippi_catalog_oversized_test";
+  StrView path = SVL("clippi_catalog_oversized_test/models/catalog.json");
+  CHECK(Fs_MkdirP(&a, Fs_Parent(path)));
+  StrBuf text = StrBuf_Make(&a, (2u << 20) + 64);
+  StrBuf_AppendCStr(&text, "{\"openai\":{\"models\":{\"gpt-new\":{}}}}");
+  while (text.Length < 2u << 20) StrBuf_AppendChar(&text, ' ');
+  CHECK(ConfigFile_WriteAtomic(&a, path, StrBuf_View(&text)));
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+  Catalog_LoadCachedOverlays(&catalog, SV(root));
+  CHECK(FindModel(&catalog, SVL("openai"), SVL("gpt-new")) == nullptr);
+  Fs_RemoveTree(&a, SV(root));
   ArenaRelease(&a);
 }
 
@@ -457,7 +546,9 @@ void TestCapabilityInferenceAndCustomProviderMaps() {
 void TestCatalog() {
   TestBuiltinsAndLookup();
   TestSplitAndResolve();
-  TestModelsDevOverlay();
+  TestModelsDevFiltersAndLimits();
+  TestModelsDevCannotChangeProvidersOrBuiltins();
+  TestOversizedModelsDevFileIsIgnored();
   TestSettingsProvidersAndValidation();
   TestProviderCacheRoundTrip();
   TestApplyLiveModelsPreservesCapabilitiesAndPrunes();

@@ -51,8 +51,18 @@ struct Catalog {
   Array<ProviderEntry> Providers;
 };
 
+struct ModelsDevSaveResult {
+  StrView Path;
+  StrView Error;
+  u32 ProviderCount;
+  u32 ModelCount;
+};
+
 void Catalog_Init(Catalog* catalog, Arena* arena);
+// Only adds models the built-in providers don't already list.
 bool Catalog_LoadModelsDevJson(Catalog* catalog, StrView json);
+bool Catalog_SaveModelsDev(Arena* arena, StrView dataRoot, StrView json,
+                           ModelsDevSaveResult* out);
 bool Catalog_LoadProviderCacheJson(Catalog* catalog, StrView providerId, StrView json);
 void Catalog_LoadCachedOverlays(Catalog* catalog, StrView dataRoot);
 bool Catalog_LoadSettingsProviders(Catalog* catalog, const JsonValue* providersObj,

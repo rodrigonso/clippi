@@ -4,10 +4,15 @@
 #include <string.h>
 
 #include "base/config_file.h"
+#include "base/file_io.h"
 #include "llm/wire/wire.h"
 #include "tools/fs.h"
 
 namespace {
+
+constexpr u32 MODELS_DEV_CACHE_MAX_BYTES = 1u << 20;
+const char* const MODELS_DEV_FIELDS[] = {"name", "reasoning", "reasoning_options",
+                                         "modalities", "limit"};
 
 StrView Dup(Arena* a, StrView s) { return StrView_Dup(a, s); }
 
@@ -169,20 +174,6 @@ void AddBuiltinModel(Catalog* catalog, const char* providerId, const char* id,
   UpsertModel(catalog, p, m, true);
 }
 
-WireApi InferModelsDevApi(StrView providerId, StrView npm) {
-  if (StrView_EqCStr(providerId, "anthropic") ||
-      StrView_Contains(npm, "anthropic"))
-    return WireApi::AnthropicMessages;
-  if (StrView_EqCStr(providerId, "google") ||
-      StrView_Contains(npm, "google"))
-    return WireApi::GoogleGemini;
-  if (StrView_EqCStr(providerId, "openai") ||
-      StrView_EqCStr(providerId, "openai-codex") ||
-      StrView_EqCStr(providerId, "openrouter"))
-    return WireApi::OpenAIResponses;
-  return WireApi::OpenAICompletions;
-}
-
 bool ParseU32Value(const JsonValue* value, u32* out) {
   if (!value || value->Kind != JsonKind::Number || value->Number < 0.0 ||
       value->Number > 4294967295.0)
@@ -305,6 +296,87 @@ bool HasSafeProviderId(StrView id) {
     if (!ok) return false;
   }
   return !StrView_EqCStr(id, ".") && !StrView_EqCStr(id, "..");
+}
+
+bool IsPrintableAscii(StrView s, u32 maxLength) {
+  if (!s.Length || s.Length > maxLength) return false;
+  for (u32 i = 0; i < s.Length; i++) {
+    if (s.Data[i] < 0x20 || s.Data[i] > 0x7E) return false;
+  }
+  return true;
+}
+
+// Local servers choose their own models and limits, so models.dev cannot
+// describe them.
+ProviderEntry* FindModelsDevProvider(Catalog* catalog, StrView id) {
+  if (StrView_EqCStr(id, "togetherai")) id = SVL("together");
+  if (StrView_EqCStr(id, "fireworks-ai")) id = SVL("fireworks");
+  ProviderEntry* provider = Catalog_FindProviderMut(catalog, id);
+  return provider && !provider->Local ? provider : nullptr;
+}
+
+void ApplyModelsDevEfforts(Model* model, const JsonValue* options) {
+  if (!model->EffortMask || !Json_IsArray(options)) return;
+  u8 mask = 0;
+  for (u32 i = 0; i < options->Count; i++) {
+    StrView type = Json_GetStr(options->Items[i], "type");
+    if (StrView_EqCStr(type, "effort")) {
+      JsonValue* values = Json_Get(options->Items[i], "values");
+      mask = 0;
+      for (u32 v = 0; Json_IsArray(values) && v < values->Count; v++) {
+        ModelEffort effort = ModelEffort::None;
+        if (Json_IsString(values->Items[v]) &&
+            ModelEffort_Parse(values->Items[v]->Str, &effort))
+          mask |= ModelEffort_Bit(effort);
+      }
+      break;
+    }
+    if (StrView_EqCStr(type, "budget_tokens")) mask = model->EffortMask;
+  }
+  model->EffortMask = mask;
+  model->DefaultEffort = Wire_DefaultEffortForMask(mask);
+}
+
+bool ParseModelsDevModel(const ProviderEntry* provider, const JsonMember& member,
+                         Model* out) {
+  JsonValue* entry = member.Value;
+  if (!Json_IsObject(entry) || !IsPrintableAscii(member.Key, 128)) return false;
+  if (!Json_GetBool(entry, "tool_call", true)) return false;
+  StrView type = Json_GetStr(entry, "type");
+  if (type.Length && !StrView_EqCStr(type, "chat")) return false;
+  // Served from another endpoint than the provider's.
+  if (Json_GetStr(Json_Get(entry, "provider"), "api").Length) return false;
+  JsonValue* modalities = Json_Get(entry, "modalities");
+  JsonValue* output = Json_Get(modalities, "output");
+  if (Json_IsArray(output) && !Wire_JsonArrayHasString(output, "text"))
+    return false;
+
+  Model model = {};
+  model.Id = member.Key;
+  StrView name = Json_GetStr(entry, "name");
+  model.Name = IsPrintableAscii(name, 128) ? name : model.Id;
+  model.Provider = provider->Id;
+  JsonValue* limit = Json_Get(entry, "limit");
+  ParseU32Value(Json_Get(limit, "context"), &model.ContextWindow);
+  ParseU32Value(Json_Get(limit, "output"), &model.MaxTokens);
+  // Every request asks for MaxTokens, and most servers reject a prompt that does
+  // not leave that much room. Fireworks lowers it instead.
+  if (model.ContextWindow && model.MaxTokens > model.ContextWindow / 2 &&
+      !StrView_EqCStr(provider->Id, "fireworks"))
+    model.MaxTokens = 0;
+  if (Json_GetBool(entry, "reasoning", false)) {
+    model.Reasoning = true;
+    Wire_InferModelCapabilities(&model);
+    ApplyModelsDevEfforts(&model, Json_Get(entry, "reasoning_options"));
+  }
+  JsonValue* input = Json_Get(modalities, "input");
+  if (Json_IsArray(input)) {
+    model.Vision = Wire_JsonArrayHasString(input, "image")
+                       ? ModelVision::Supported
+                       : ModelVision::Unsupported;
+  }
+  *out = model;
+  return true;
 }
 
 bool ParseKeyRef(Arena* arena, const JsonValue* value, KeyRef* out,
@@ -539,8 +611,9 @@ void Catalog_Init(Catalog* catalog, Arena* arena) {
 }
 
 bool Catalog_LoadModelsDevJson(Catalog* catalog, StrView json) {
-  if (!catalog || !json.Length) return false;
-  Arena scratch = ArenaCreate((usize)16 << 20);
+  if (!catalog || !json.Length || json.Length > MODELS_DEV_CACHE_MAX_BYTES)
+    return false;
+  Arena scratch = ArenaCreate((usize)256 << 20);
   JsonValue* root = Json_ParseCopy(&scratch, json);
   if (!Json_IsObject(root)) {
     ArenaRelease(&scratch);
@@ -548,96 +621,92 @@ bool Catalog_LoadModelsDevJson(Catalog* catalog, StrView json) {
   }
 
   for (u32 i = 0; i < root->MemberCount; i++) {
-    const JsonMember& member = root->Members[i];
-    if (!HasSafeProviderId(member.Key) || !Json_IsObject(member.Value)) continue;
-    JsonValue* pObj = member.Value;
-    StrView baseUrl = Wire_TrimTrailingSlash(Json_GetStr(pObj, "api"));
-    StrView npm = Json_GetStr(pObj, "npm");
-    WireApi api = InferModelsDevApi(member.Key, npm);
-
-    ProviderEntry* existing = Catalog_FindProviderMut(catalog, member.Key);
-    if (!existing && !baseUrl.Length) continue;
-    ProviderEntry* provider = EnsureProvider(catalog, member.Key);
-    if (!provider->Configured) {
-      StrView name = Json_GetStr(pObj, "name");
-      if (name.Length && StrView_Eq(provider->Name, provider->Id))
-        provider->Name = Dup(catalog->Mem, name);
-      if (!provider->BaseUrl.Length && baseUrl.Length) {
-        provider->BaseUrl = Dup(catalog->Mem, baseUrl);
-        provider->Api = api;
-      }
-      if (!provider->EnvVarCount) {
-        JsonValue* envArr = Json_Get(pObj, "env");
-        if (Json_IsArray(envArr)) {
-          for (u32 e = 0;
-               e < envArr->Count && provider->EnvVarCount < PROVIDER_MAX_ENV_VARS;
-               e++) {
-            if (Json_IsString(envArr->Items[e]) &&
-                envArr->Items[e]->Str.Length) {
-              provider->EnvVars[provider->EnvVarCount++] =
-                  Dup(catalog->Mem, envArr->Items[e]->Str);
-            }
-          }
-        }
-      }
-    }
-
-    JsonValue* modelsObj = Json_Get(pObj, "models");
-    if (!Json_IsObject(modelsObj)) continue;
-    for (u32 m = 0; m < modelsObj->MemberCount; m++) {
-      JsonValue* mObj = modelsObj->Members[m].Value;
-      if (!Json_IsObject(mObj)) continue;
-      JsonValue* toolCall = Json_Get(mObj, "tool_call");
-      if (toolCall && toolCall->Kind == JsonKind::Bool && !toolCall->Bool)
-        continue;
-      StrView modelId = Json_GetStr(mObj, "id");
-      if (!modelId.Length) modelId = modelsObj->Members[m].Key;
-      if (!modelId.Length) continue;
-
+    ProviderEntry* provider = FindModelsDevProvider(catalog, root->Members[i].Key);
+    JsonValue* models = Json_Get(root->Members[i].Value, "models");
+    if (!provider || !Json_IsObject(models)) continue;
+    for (u32 m = 0; m < models->MemberCount; m++) {
       Model model = {};
-      model.Id = modelId;
-      StrView mName = Json_GetStr(mObj, "name");
-      model.Name = mName.Length ? mName : modelId;
-      model.Provider = provider->Id;
-      model.Api = provider->Api;
-      model.BaseUrl = provider->BaseUrl;
-
-      JsonValue* limit = Json_Get(mObj, "limit");
-      if (Json_IsObject(limit)) {
-        i64 ctx = Json_GetInt(limit, "context", 0);
-        i64 out = Json_GetInt(limit, "output", 0);
-        if (ctx > 0 && ctx <= 0xFFFFFFFFll) model.ContextWindow = (u32)ctx;
-        if (out > 0 && out <= 0xFFFFFFFFll) model.MaxTokens = (u32)out;
-      }
-      if (Json_GetBool(mObj, "reasoning", false)) {
-        model.Reasoning = true;
-        Wire_InferModelCapabilities(&model);
-      }
-      JsonValue* modalities = Json_Get(mObj, "modalities");
-      if (Json_IsObject(modalities)) {
-        JsonValue* inMod = Json_Get(modalities, "input");
-        if (Json_IsArray(inMod)) {
-          bool hasImage = false;
-          for (u32 k = 0; k < inMod->Count; k++) {
-            if (Json_IsString(inMod->Items[k]) &&
-                StrView_EqCStr(inMod->Items[k]->Str, "image")) {
-              hasImage = true;
-              break;
-            }
-          }
-          model.Vision =
-              hasImage ? ModelVision::Supported : ModelVision::Unsupported;
-        }
-      }
-
-      UpsertModel(catalog, provider, model, false);
-      if (!provider->DefaultModel.Length)
-        provider->DefaultModel = Dup(catalog->Mem, model.Id);
+      if (Catalog_FindModelInProvider(provider, models->Members[m].Key) ||
+          !ParseModelsDevModel(provider, models->Members[m], &model))
+        continue;
+      Model added = MergeModel(catalog->Mem, provider, nullptr, model, true);
+      added.Synced = true;
+      Array_Push(&provider->Models, added);
     }
   }
 
   ArenaRelease(&scratch);
   return true;
+}
+
+bool Catalog_SaveModelsDev(Arena* arena, StrView dataRoot, StrView json,
+                           ModelsDevSaveResult* out) {
+  *out = {};
+  Arena scratch = ArenaCreate((usize)4 << 30);
+  Catalog builtins = {};
+  Catalog_Init(&builtins, &scratch);
+  JsonValue* root = Json_ParseCopy(&scratch, json);
+  StrBuf text = StrBuf_Make(&scratch, 256 << 10);
+  JsonWriter file;
+  JsonWrite_Begin(&file, &text);
+  bool hasOpenAI = false, hasAnthropic = false, hasGoogle = false;
+  for (u32 i = 0; Json_IsObject(root) && i < root->MemberCount; i++) {
+    StrView providerId = root->Members[i].Key;
+    ProviderEntry* provider = FindModelsDevProvider(&builtins, providerId);
+    JsonValue* models = Json_Get(root->Members[i].Value, "models");
+    if (!provider || !Json_IsObject(models)) continue;
+    u32 before = out->ModelCount;
+    for (u32 m = 0; m < models->MemberCount; m++) {
+      const JsonMember& member = models->Members[m];
+      Model model = {};
+      if (!ParseModelsDevModel(provider, member, &model)) continue;
+      if (out->ModelCount == before) {
+        if (!file.First) StrBuf_AppendChar(&text, ',');
+        file.First = false;
+        Json_WriteString(&text, providerId);
+        StrBuf_AppendCStr(&text, ":{\"models\":{");
+      } else {
+        StrBuf_AppendChar(&text, ',');
+      }
+      out->ModelCount++;
+      Json_WriteString(&text, member.Key);
+      StrBuf_AppendChar(&text, ':');
+      JsonWriter entry;
+      JsonWrite_Begin(&entry, &text);
+      for (const char* key : MODELS_DEV_FIELDS) {
+        JsonValue* value = Json_Get(member.Value, key);
+        if (!value) continue;
+        JsonWrite_Key(&entry, key);
+        Json_WriteValue(&text, value);
+      }
+      JsonWrite_End(&entry);
+    }
+    if (out->ModelCount == before) continue;
+    StrBuf_AppendCStr(&text, "}}");
+    out->ProviderCount++;
+    hasOpenAI |= StrView_EqCStr(provider->Id, "openai");
+    hasAnthropic |= StrView_EqCStr(provider->Id, "anthropic");
+    hasGoogle |= StrView_EqCStr(provider->Id, "google");
+  }
+  JsonWrite_End(&file);
+  StrBuf_AppendChar(&text, '\n');
+
+  out->Path = CacheFilePath(arena, dataRoot, SVL("catalog.json"));
+  if (!hasOpenAI || !hasAnthropic || !hasGoogle) {
+    out->Error = SVL("the download is not a models.dev catalog");
+  } else if (text.Length > MODELS_DEV_CACHE_MAX_BYTES) {
+    out->Error = SVL("the catalog is larger than Clippi can load");
+  } else {
+    Fs_MkdirP(&scratch, Fs_Parent(out->Path));
+    if (!ConfigFile_WriteAtomic(&scratch, out->Path, StrBuf_View(&text))) {
+      StrBuf error = StrBuf_Make(arena, out->Path.Length + 24);
+      StrBuf_AppendCStr(&error, "could not write ");
+      StrBuf_Append(&error, out->Path);
+      out->Error = StrBuf_View(&error);
+    }
+  }
+  ArenaRelease(&scratch);
+  return !out->Error.Length;
 }
 
 bool Catalog_LoadProviderCacheJson(Catalog* catalog, StrView providerId,
@@ -670,10 +739,9 @@ void Catalog_LoadCachedOverlays(Catalog* catalog, StrView dataRoot) {
   Arena scratch = ArenaCreate((usize)16 << 20);
   StrView catalogPath = CacheFilePath(&scratch, dataRoot, SVL("catalog.json"));
   StrView catalogJson = {};
-  if (ConfigFile_ReadAll(&scratch, catalogPath, &catalogJson) ==
-      ConfigFileReadResult::Success) {
+  if (File_ReadAll(&scratch, catalogPath, &catalogJson,
+                   MODELS_DEV_CACHE_MAX_BYTES) == FileIoResult::Success)
     Catalog_LoadModelsDevJson(catalog, catalogJson);
-  }
 
   for (u32 i = 0; i < catalog->Providers.Count; i++) {
     StrView providerId = catalog->Providers.Data[i].Id;
@@ -707,6 +775,8 @@ bool Catalog_LoadSettingsProviders(Catalog* catalog, const JsonValue* providersO
     JsonValue* obj = member.Value;
     ProviderEntry* provider = EnsureProvider(catalog, member.Key);
     provider->Configured = true;
+    WireApi previousApi = provider->Api;
+    StrView previousBaseUrl = provider->BaseUrl;
 
     StrView name = Json_GetStr(obj, "name");
     if (name.Length) provider->Name = Dup(catalog->Mem, name);
@@ -725,6 +795,14 @@ bool Catalog_LoadSettingsProviders(Catalog* catalog, const JsonValue* providersO
     if (baseUrl.Length) {
       provider->BaseUrl = Dup(catalog->Mem, Wire_TrimTrailingSlash(baseUrl));
       if (Catalog_IsLoopbackUrl(provider->BaseUrl)) provider->Local = true;
+    }
+
+    // Models hold a copy of these, and a stale one would win over the provider's.
+    for (u32 m = 0; m < provider->Models.Count; m++) {
+      Model* model = &provider->Models.Data[m];
+      if (model->Api == previousApi) model->Api = provider->Api;
+      if (StrView_Eq(model->BaseUrl, previousBaseUrl))
+        model->BaseUrl = provider->BaseUrl;
     }
 
     StrView defaultModel = Json_GetStr(obj, "defaultModel");
@@ -958,7 +1036,8 @@ bool Catalog_SplitModelRef(const Catalog* catalog, StrView ref,
     for (u32 i = 0; i < catalog->Providers.Count; i++) {
       const ProviderEntry* p = &catalog->Providers.Data[i];
       if ((pass == 0) != p->Configured) continue;
-      if (Catalog_FindModelInProvider(p, ref)) {
+      const Model* known = Catalog_FindModelInProvider(p, ref);
+      if (known && !known->Synced) {
         if (outProvider) *outProvider = p->Id;
         if (outModelId) *outModelId = ref;
         return true;
