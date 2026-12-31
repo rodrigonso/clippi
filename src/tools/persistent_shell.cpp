@@ -10,6 +10,9 @@
 
 static constexpr u32 PERSISTENT_SHELL_MAX_SESSIONS = 8;
 static constexpr u32 PERSISTENT_SHELL_RING_BYTES = 256u << 10;
+// A drain copies the whole ring into the work arena.
+static constexpr usize PERSISTENT_SHELL_WORK_BYTES =
+    PERSISTENT_SHELL_RING_BYTES + ((usize)64 << 10);
 static constexpr u32 PERSISTENT_SHELL_READ_HIGH_WATER =
     (PERSISTENT_SHELL_RING_BYTES * 3u) / 4u;
 static constexpr u32 PERSISTENT_SHELL_MAX_WAIT_MS = 3600000;
@@ -677,7 +680,7 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     if (!ParseWaitMs(args, defaultWait, &waitMs, err)) return false;
 
     const ShellToolContext* shell = pctx->Shell;
-    Arena work = ArenaCreate((usize)8 << 10);
+    Arena work = ArenaCreate(PERSISTENT_SHELL_WORK_BYTES);
     ExecSandbox sandbox;
     bool sandboxActive =
         ShellSandbox_Resolve(&work, shell, args->Approved, &sandbox);
@@ -817,7 +820,7 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
       }
     }
 
-    Arena work = ArenaCreate((usize)8 << 10);
+    Arena work = ArenaCreate(PERSISTENT_SHELL_WORK_BYTES);
     Mutex_Lock(&mgr->Lock);
     PersistentShellSlot* watched[PERSISTENT_SHELL_MAX_SESSIONS] = {};
     u32 watchCount = 0;
@@ -974,7 +977,7 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
   }
 
   if (StrView_EqCStr(action, "kill")) {
-    Arena work = ArenaCreate((usize)8 << 10);
+    Arena work = ArenaCreate(PERSISTENT_SHELL_WORK_BYTES);
     Mutex_Lock(&mgr->Lock);
     PersistentShellSlot* slot = FindSlotLocked(mgr, sid);
     if (!slot) {
@@ -1003,7 +1006,7 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     if (!ParseWaitMs(args, PERSISTENT_SHELL_READ_DEFAULT_WAIT_MS, &waitMs, err))
       return false;
 
-    Arena work = ArenaCreate((usize)8 << 10);
+    Arena work = ArenaCreate(PERSISTENT_SHELL_WORK_BYTES);
     Mutex_Lock(&mgr->Lock);
     PersistentShellSlot* slot = FindSlotLocked(mgr, sid);
     if (!slot) {
@@ -1038,7 +1041,7 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     u32 waitMs = defaultWait;
     if (!ParseWaitMs(args, defaultWait, &waitMs, err)) return false;
 
-    Arena work = ArenaCreate((usize)8 << 10);
+    Arena work = ArenaCreate(PERSISTENT_SHELL_WORK_BYTES);
     Mutex_Lock(&mgr->Lock);
     PersistentShellSlot* slot = FindSlotLocked(mgr, sid);
     if (!slot) {
