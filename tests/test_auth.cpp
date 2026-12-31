@@ -412,6 +412,31 @@ static void TestStoreLock() {
 #endif
 }
 
+static void TestSecurityAddCommand() {
+  Arena a = ArenaCreate();
+  CHECK(StrView_EqCStr(
+      AuthStore_SecurityAddCommand(&a, SVL("my \"caf\xC3\xA9\"\\x"),
+                                   SVL(" {\"k\":\"a\\nb\"} it's $HOME ")),
+      "add-generic-password -U -s clippi -a \"my \\\"caf\xC3\xA9\\\"\\\\x\" "
+      "-w \" {\\\"k\\\":\\\"a\\\\nb\\\"} it's $HOME \"\n"));
+
+  const StrView unsafeSecrets[] = {SVL("a\nb"), SVL("a\rb"), SVL("a\tb"),
+                                   SVL("a\0b"), SVL("a\x7F"), SVL("caf\xC3\xA9")};
+  for (StrView secret : unsafeSecrets)
+    CHECK(!AuthStore_SecurityAddCommand(&a, SVL("n"), secret).Length);
+  CHECK(!AuthStore_SecurityAddCommand(&a, SVL("n\nhelp"), SVL("s")).Length);
+
+  char token[4096];
+  memset(token, 'x', sizeof(token));
+  u32 longest = 4096 - AuthStore_SecurityAddCommand(&a, SVL("n"), SVL("s")).Length;
+  CHECK(longest > 4000);
+  CHECK(AuthStore_SecurityAddCommand(&a, SVL("n"), StrView{token, longest}).Length == 4095);
+  CHECK(!AuthStore_SecurityAddCommand(&a, SVL("n"), StrView{token, longest + 1}).Length);
+  token[0] = '"';
+  CHECK(!AuthStore_SecurityAddCommand(&a, SVL("n"), StrView{token, longest}).Length);
+  ArenaRelease(&a);
+}
+
 #if defined(__APPLE__) || defined(__linux__)
 static void TestKeychainDoesNotLeakStdio() {
   Arena a = ArenaCreate();
@@ -479,6 +504,7 @@ void TestAuth() {
   TestResolve();
   TestTokenCache();
   TestCodexOAuth();
+  TestSecurityAddCommand();
 #if defined(__APPLE__) || defined(__linux__)
   TestKeychainDoesNotLeakStdio();
 #endif
