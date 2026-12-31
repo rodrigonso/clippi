@@ -97,9 +97,14 @@ caching when left unmodified.
 Shell execution (`src/tools/exec.cpp`) supports OS-level sandboxing via
 `ExecSandbox`: Seatbelt (`sandbox-exec` SBPL) on macOS restricting writes to
 `WritableRoots`, denying sensitive credential reads, and gating network;
-Landlock + `no_new_privs` on Linux; and hardened Job Objects (`UI_RESTRICTIONS`
-+ `ACTIVE_PROCESS` + `KILL_ON_JOB_CLOSE`) with `CreateRestrictedToken` on
-Windows (`--permission-mode yolo` bypasses the sandbox).
+Landlock + `no_new_privs` on Linux restricting writes, plus TCP from ABI 4; and
+hardened Job Objects (`UI_RESTRICTIONS` + `ACTIVE_PROCESS` +
+`KILL_ON_JOB_CLOSE`) with `CreateRestrictedToken` on Windows, which limit neither
+files nor network (`--permission-mode yolo` bypasses the sandbox).
+`ShellSandbox_Resolve` (`src/tools/shell.cpp`) decides the sandbox for both shell
+tools: network needs an explicit approval (`ToolArgs::Approved`, never set by
+`AutoAllow`) and the `networkOnApproval` setting. `Exec_SandboxWarning` reports
+what this machine can't enforce; `Frontend_WarnSandbox` shows it once per session.
 
 The provider layer separates wire protocols from provider definitions. Four
 stateless wire adapters (`src/llm/wire/`) — `openai-responses` (including

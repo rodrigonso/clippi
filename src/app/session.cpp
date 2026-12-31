@@ -24,12 +24,14 @@ void AppSession_SetMemoryEnabled(AppSession* session, bool enabled) {
   SyncWritableRoots(session);
 }
 
-static void ConfigureShell(AppSession* session, StrView artifactDirectory) {
+static void ConfigureShell(AppSession* session, const Application* app,
+                           StrView artifactDirectory) {
   ShellToolContext& shell = session->Shell;
   shell.WorkingDirectory = session->Project->WorkingDirectory;
   shell.Directory = artifactDirectory;
   shell.Permissions = &session->Harness->Permissions;
   shell.SandboxEnabled = true;
+  shell.NetworkOnApproval = app->Settings.NetworkOnApproval;
   SyncWritableRoots(session);
   Arena* mem = &session->Mem;
   StrView home = Sys_HomeDir(mem);
@@ -167,7 +169,7 @@ static SessionResult InitializeSession(AppSession* session, const Application* a
         JsonlRepository_SessionDir(mem, app->JsonlSessions, context.ProjectKey, id);
   }
   AppExtensions_SessionChanged(&session->Extensions, &context);
-  ConfigureShell(session, context.ArtifactDirectory);
+  ConfigureShell(session, app, context.ArtifactDirectory);
   session->PromptOptions = options.Prompt;
   session->PromptOptions.WorkingDirectory = project->WorkingDirectory;
   session->PromptOptions.ProjectTrusted = project->ProjectTrusted;

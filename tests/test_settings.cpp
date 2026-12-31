@@ -84,7 +84,7 @@ void TestSettings() {
             loaded.Profile.ContextWindow == 0, loaded.Theme == TuiThemeMode::Auto,
             loaded.PermissionMode == AgentPermissionMode::Auto,
             !loaded.PermissionReviewerModels.Count,
-            !loaded.YoloAcknowledged, loaded.ModelHandoff);
+            !loaded.YoloAcknowledged, loaded.ModelHandoff, loaded.NetworkOnApproval);
 
   CHECK_ALL(loaded.Retry.Enabled,
             loaded.Retry.MaxRetries == AGENT_RETRY_DEFAULT_MAX_RETRIES,
@@ -97,6 +97,11 @@ void TestSettings() {
   CHECK(ConfigFile_WriteAtomic(
       &a, SV(path),
       SVL("{\"provider\":\"anthropic\",\"model\":\"legacy\",\"modelHandoff\":\"off\"}")));
+  CHECK(AppSettings_Load(&a, SV(path), &loaded) == AppSettingsLoadResult::Malformed);
+
+  CHECK(ConfigFile_WriteAtomic(
+      &a, SV(path),
+      SVL("{\"provider\":\"anthropic\",\"model\":\"m\",\"networkOnApproval\":\"no\"}")));
   CHECK(AppSettings_Load(&a, SV(path), &loaded) == AppSettingsLoadResult::Malformed);
 
   const char* invalidReviewers[] = {"\"m\"", "null", "[]", "{\"openrouter\":\"\"}",
@@ -135,7 +140,7 @@ void TestSettings() {
           "\"permissionMode\":\"ask\",\"yoloAcknowledged\":true,"
           "\"defaultProjectTrust\":\"never\",\"effort\":\"high\","
           "\"contextWindow\":1000000,\"theme\":\"light\","
-          "\"memory\":false,\"dreamModel\":\"cheap-model\",\"cacheIdleMinutes\":0,"
+          "\"memory\":false,\"networkOnApproval\":false,\"dreamModel\":\"cheap-model\",\"cacheIdleMinutes\":0,"
           "\"retry\":{\"enabled\":false,"
           "\"maxRetries\":5,\"baseDelayMs\":250,\"maxDelayMs\":3000},"
           "\"turnLimit\":{\"enabled\":false,\"maxTurns\":42},"
@@ -156,6 +161,7 @@ void TestSettings() {
             StrView_EqCStr(loaded.Model, "chat"),
             loaded.PermissionMode == AgentPermissionMode::Ask,
             loaded.YoloAcknowledged, loaded.Theme == TuiThemeMode::Light, !loaded.Memory,
+            !loaded.NetworkOnApproval,
             StrView_EqCStr(loaded.DreamModel, "cheap-model"),
             loaded.HasCacheIdleMinutes, loaded.CacheIdleMinutes == 0,
             loaded.DefaultTrust == DefaultProjectTrust::Never,

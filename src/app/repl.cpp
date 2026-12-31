@@ -31,6 +31,7 @@ static void AnnounceStartup(Frontend* rt, const AppCommandUx* ux) {
                             &rt->CommandMem, rt->Session->Prompt, project->HasProjectResources,
                             project->ProjectTrusted, SVL("Prompt context loaded.")));
   EmitPromptDiagnostics(rt->Session->Prompt, ux);
+  Frontend_WarnSandbox(rt);
   UpdateCheck_Start(&rt->App->Update, rt->App->Mem);
   if (rt->App->Update.Notice.Length) EmitCommandNotice(ux, rt->App->Update.Notice);
 }
@@ -390,6 +391,7 @@ int Frontend_Print(Frontend* rt, StrView prompt, bool jsonMode) {
     fprintf(stderr, "warning: project .clippi prompt files are disabled because the project is "
                     "untrusted\n");
   PrintPromptDiagnostics(rt->Session->Prompt);
+  Frontend_WarnSandbox(rt);
   AgentHarness* harness = rt->Session->Harness;
   AppExtensions& extensions = rt->Session->Extensions;
   Frontend_EnableTerminal();

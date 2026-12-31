@@ -653,6 +653,39 @@ static HANDLE Exec_CreateRestrictedToken(Arena* scratch) {
   return restricted;
 }
 
+static bool Exec_CanStartRestricted() {
+  Arena scratch = ArenaCreate();
+  HANDLE token = Exec_CreateRestrictedToken(&scratch);
+  bool ok = false;
+  if (token) {
+    wchar_t* program = ArenaPushArray(&scratch, wchar_t, MAX_PATH);
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process = {};
+    ok = Exec_SystemCmdPath(program, MAX_PATH) &&
+         CreateProcessAsUserW(token, program, nullptr, nullptr, nullptr, FALSE,
+                              CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
+                              nullptr, &startup, &process);
+    if (ok) {
+      TerminateProcess(process.hProcess, 0);
+      CloseHandle(process.hThread);
+      CloseHandle(process.hProcess);
+    }
+    CloseHandle(token);
+  }
+  ArenaRelease(&scratch);
+  return ok;
+}
+
+bool Exec_SandboxLimitsNetwork() { return false; }
+
+StrView Exec_SandboxWarning() {
+  return Exec_CanStartRestricted()
+             ? SVL("Shell commands have no file or network limits on Windows.")
+             : SVL("Shell commands have no file or network limits on Windows, and "
+                   "here they also keep all of your account's privileges.");
+}
+
 static bool Exec_StartProcess(StrView application, StrView commandLine,
                               StrView workingDirectory,
                               STARTUPINFOW* startup, PROCESS_INFORMATION* out,
@@ -1545,6 +1578,33 @@ static void Exec_DrainPosixPipeToBuf(int fd, StrBuf* out, u32 limit, u32 budget)
   }
 }
 
+#if defined(__linux__)
+static long Exec_LandlockAbi() {
+#if defined(__NR_landlock_create_ruleset) && defined(__NR_landlock_add_rule) && \
+    defined(__NR_landlock_restrict_self)
+  return syscall(__NR_landlock_create_ruleset, nullptr, 0, 1u);
+#else
+  return 0;
+#endif
+}
+
+bool Exec_SandboxLimitsNetwork() { return Exec_LandlockAbi() >= 4; }
+
+StrView Exec_SandboxWarning() {
+  long abi = Exec_LandlockAbi();
+  if (abi < 1)
+    return SVL("Shell commands have no file or network limits because Landlock is "
+               "not available on this system.");
+  if (abi < 4)
+    return SVL("Shell commands can always use the network because this kernel's "
+               "Landlock is too old to block it.");
+  return {};
+}
+#else
+bool Exec_SandboxLimitsNetwork() { return true; }
+StrView Exec_SandboxWarning() { return {}; }
+#endif
+
 #if defined(__linux__) && defined(__NR_landlock_create_ruleset) && \
     defined(__NR_landlock_add_rule) && defined(__NR_landlock_restrict_self)
 struct ClippiLandlockRulesetAttr {
@@ -1575,7 +1635,7 @@ static void Exec_AddLandlockPath(int rulesetFd, const char* path, u64 dirAccess,
 
 static void Exec_ApplyLinuxLandlock(const char* const* writableRoots,
                                     u32 writableRootCount, bool allowNetwork) {
-  long abi = syscall(__NR_landlock_create_ruleset, nullptr, 0, 1u);
+  long abi = Exec_LandlockAbi();
   if (abi < 1) return;
 
   u64 writeFs = (1ull << 1) | (1ull << 4) | (1ull << 5) | (1ull << 6) |

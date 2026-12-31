@@ -34,6 +34,7 @@ struct AppSettings {
   TuiThemeMode Theme = TuiThemeMode::Auto;
   bool ModelHandoff = true;
   bool Memory = true;
+  bool NetworkOnApproval = true;
   StrView DreamModel;
   bool HasCacheIdleMinutes = false;
   u32 CacheIdleMinutes = 0;

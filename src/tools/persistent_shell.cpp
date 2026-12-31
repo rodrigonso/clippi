@@ -50,6 +50,7 @@ struct PersistentShellSlot {
   u32 IdLen;
   char Preview[PERSISTENT_SHELL_PREVIEW_BYTES + 1];
   u32 PreviewLen;
+  StrView Network;
   ExecProcess* Proc;
   Thread ReaderThread;
   bool ReaderStarted;
@@ -506,7 +507,6 @@ static bool PersistentShellDescribePermission(void* ctx, Arena* arena,
   (void)scope;
   const PersistentShellToolContext* pctx =
       (const PersistentShellToolContext*)ctx;
-  const ShellToolContext* shell = pctx ? pctx->Shell : nullptr;
   StrView action = ToolArgs_GetStr(args, "action");
   if (!action.Length) {
     StrBuf_AppendCStr(err, "missing 'action' argument");
@@ -528,13 +528,6 @@ static bool PersistentShellDescribePermission(void* ctx, Arena* arena,
     return true;
   }
 
-  bool autoAllow = false;
-#if defined(__APPLE__)
-  if (shell && shell->SandboxEnabled) autoAllow = true;
-#else
-  (void)shell;
-#endif
-
   if (StrView_EqCStr(action, "start")) {
     StrView command = ToolArgs_GetStr(args, "command");
     StrView label = command.Length ? command : SVL("(interactive shell)");
@@ -542,7 +535,7 @@ static bool PersistentShellDescribePermission(void* ctx, Arena* arena,
     StrBuf_AppendCStr(&desc, "Start persistent shell: ");
     StrBuf_Append(&desc, label);
     out->Action = StrBuf_View(&desc);
-    out->AutoAllow = autoAllow;
+    out->Network = ShellSandbox_ApprovalNetwork(pctx ? pctx->Shell : nullptr);
     return true;
   }
 
@@ -557,7 +550,17 @@ static bool PersistentShellDescribePermission(void* ctx, Arena* arena,
       StrBuf_Append(&desc, input);
     }
     out->Action = StrBuf_View(&desc);
-    out->AutoAllow = autoAllow;
+    PersistentShellManager* mgr = pctx ? pctx->Manager : nullptr;
+    if (!mgr) return true;
+    ScopedLock lock(&mgr->Lock);
+    const PersistentShellSlot* slot = FindSlotLocked(mgr, sid);
+    if (!slot) {
+      StrBuf_AppendCStr(err, "unknown persistent_shell session '");
+      StrBuf_Append(err, sid);
+      StrBuf_AppendCStr(err, "'; start it and wait for its session_id before writing");
+      return false;
+    }
+    out->Network = slot->Network;
     return true;
   }
 
@@ -630,35 +633,10 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     if (!ParseWaitMs(args, defaultWait, &waitMs, err)) return false;
 
     const ShellToolContext* shell = pctx->Shell;
-    bool sandboxActive =
-        shell && shell->SandboxEnabled &&
-        (!shell->Permissions ||
-         AgentPermissionEngine_GetMode(shell->Permissions) !=
-             AgentPermissionMode::Yolo);
     Arena work = ArenaCreate((usize)8 << 10);
-    ExecSandbox sandbox = {};
-    if (sandboxActive) {
-      sandbox.Enabled = true;
-      sandbox.AllowNetwork = shell->SandboxAllowNetwork;
-      u32 maxRoots =
-          shell->WritableRootCount + (shell->Directory.Length ? 1u : 0u);
-      StrView* roots =
-          maxRoots ? ArenaPushArray(&work, StrView, maxRoots) : nullptr;
-      u32 rootCount = 0;
-      for (u32 i = 0; i < shell->WritableRootCount; i++)
-        if (shell->WritableRoots[i].Length)
-          roots[rootCount++] = shell->WritableRoots[i];
-      if (shell->Directory.Length) {
-        bool present = false;
-        for (u32 i = 0; i < rootCount && !present; i++)
-          present = StrView_Eq(roots[i], shell->Directory);
-        if (!present) roots[rootCount++] = shell->Directory;
-      }
-      sandbox.WritableRoots = roots;
-      sandbox.WritableRootCount = rootCount;
-      sandbox.DeniedReadPaths = shell->DeniedReadPaths;
-      sandbox.DeniedReadPathCount = shell->DeniedReadPathCount;
-    }
+    ExecSandbox sandbox;
+    bool sandboxActive =
+        ShellSandbox_Resolve(&work, shell, args->Approved, &sandbox);
 
     Mutex_Lock(&mgr->Lock);
     if (mgr->ShuttingDown) {
@@ -709,6 +687,11 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     memcpy(slot->Id, idBuf.Data, slot->IdLen);
     slot->Id[slot->IdLen] = '\0';
     SetPreview(slot, command);
+    slot->Network = !sandboxActive ? SVL("this shell runs without a sandbox")
+                    : !Exec_SandboxLimitsNetwork()
+                        ? SVL("network is not restricted on this system")
+                    : sandbox.AllowNetwork ? SVL("this shell has network access")
+                                           : SVL("this shell has no network access");
     slot->StartedAtMs = MonotonicMillis();
     slot->RingMem = ArenaCreate(PERSISTENT_SHELL_RING_BYTES + 4096u);
     slot->Ring = (byte*)ArenaAlloc(&slot->RingMem, PERSISTENT_SHELL_RING_BYTES, 16);

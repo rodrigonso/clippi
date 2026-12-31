@@ -13,6 +13,7 @@ struct ToolResult {
 struct ToolArgs {
   const JsonValue* Root;
   StrView Json;
+  bool Approved = false;
 };
 
 inline const JsonValue* ToolArgs_Get(const ToolArgs* args, const char* key) {
@@ -49,6 +50,7 @@ enum class ToolPermissionEffect : u8 {
 struct ToolPermissionInfo {
   StrView Action;
   StrView GrantKey;
+  StrView Network;
   bool AutoAllow;
   bool ReviewIncomplete;
 };

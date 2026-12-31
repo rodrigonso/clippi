@@ -205,6 +205,14 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
     memory = memoryValue->Bool;
   }
 
+  bool networkOnApproval = true;
+  JsonValue* networkOnApprovalValue = Json_Get(root, "networkOnApproval");
+  if (networkOnApprovalValue) {
+    if (networkOnApprovalValue->Kind != JsonKind::Bool)
+      return AppSettingsLoadResult::Malformed;
+    networkOnApproval = networkOnApprovalValue->Bool;
+  }
+
   StrView dreamModel = {};
   JsonValue* dreamModelValue = Json_Get(root, "dreamModel");
   if (dreamModelValue) {
@@ -274,6 +282,7 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
   out->Theme = theme;
   if (modelHandoff) out->ModelHandoff = modelHandoff->Bool;
   out->Memory = memory;
+  out->NetworkOnApproval = networkOnApproval;
   out->DreamModel = dreamModel;
   out->HasCacheIdleMinutes = hasCacheIdleMinutes;
   out->CacheIdleMinutes = cacheIdleMinutes;
@@ -352,6 +361,8 @@ bool AppSettings_Save(Arena* a, StrView path, const AppSettings* settings) {
   StrBuf_AppendCStr(&content, settings->ModelHandoff ? "true" : "false");
   StrBuf_AppendCStr(&content, ",\"memory\":");
   StrBuf_AppendCStr(&content, settings->Memory ? "true" : "false");
+  StrBuf_AppendCStr(&content, ",\"networkOnApproval\":");
+  StrBuf_AppendCStr(&content, settings->NetworkOnApproval ? "true" : "false");
   if (settings->DreamModel.Length) {
     StrBuf_AppendCStr(&content, ",\"dreamModel\":");
     Json_WriteString(&content, settings->DreamModel);

@@ -13,7 +13,7 @@ src/
   llm/      model types, 3-layer catalog, 4 wire adapters (wire/), retry policy, LlmClient
   net/      libcurl streaming/fetch HTTP client
   auth/     OS keychain + auth.json fallback, secret registry, auth resolver, ChatGPT device-code OAuth
-  tools/    shell, persistent_shell, ask_user, process exec + OS sandbox, fs/glob/truncate
+  tools/    shell, persistent_shell, ask_user, process exec + per-OS sandbox, fs/glob/truncate
   term/     raw terminal (Win32/POSIX), keys, cells, screen diff, sanitizer
   ui/       immediate-mode arena layout/canvas/widgets/LineEdit
   tui/      LineModel, incremental Markdown, StreamReveal, modals, TUI

@@ -20,6 +20,7 @@ enum class AgentPermissionReviewDecision : u8 {
 struct AgentPermissionReviewRequest {
   StrView ToolName;
   StrView Action;
+  StrView Network;
   StrView TrustedUserText;
   bool ActionIncomplete;
   bool TrustedUserTextIncomplete;
@@ -57,6 +58,7 @@ struct AgentPermissionRequest {
   StrView ArgumentsJson;
   StrView GrantKey;
   StrView Action;
+  StrView Network;
   StrView Rationale;
   AgentPermissionApproval Approval;
 };
@@ -100,6 +102,7 @@ struct AgentPermissionGate {
 
 struct AgentPermissionDecision {
   bool Block;
+  bool Approved;
   StrView Reason;
 };
 

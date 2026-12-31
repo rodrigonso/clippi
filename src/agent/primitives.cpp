@@ -118,6 +118,7 @@ void PrepareOne(Arena* arena, const ToolRuntime* tools, u32 toolCount,
                                             : AGENT_TOOL_BLOCKED_FALLBACK);
       return;
     }
+    prepared->Args.Approved = decision.Approved;
   }
   prepared->Runnable = true;
 }

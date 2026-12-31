@@ -37,6 +37,7 @@ inline StrView Frontend_ReviewerOverride(const Frontend* rt) {
 }
 
 bool Frontend_CommitPermissionMode(Frontend* rt, AgentPermissionMode mode);
+void Frontend_WarnSandbox(Frontend* rt);
 
 void Frontend_SyncSessionTitle(Frontend* rt);
 

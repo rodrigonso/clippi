@@ -48,6 +48,8 @@ StrView ReviewInput(Arena* arena, const AgentPermissionReviewRequest* request) {
   StrBuf_AppendCStr(&text, "<review_input>\n{");
   AppendJsonField(&text, "tool", request->ToolName, true);
   AppendJsonField(&text, "action", request->Action, false);
+  if (request->Network.Length)
+    AppendJsonField(&text, "network_if_allowed", request->Network, false);
   AppendJsonField(&text, "user_request", request->TrustedUserText, false);
   StrBuf_AppendCStr(&text, "}\n</review_input>");
   return StrBuf_View(&text);

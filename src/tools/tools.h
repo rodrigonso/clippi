@@ -2,6 +2,7 @@
 #include "agent/ask.h"
 #include "agent/tool.h"
 
+struct ExecSandbox;
 struct ShellCaptureIo;
 struct AgentPermissionEngine;
 struct PersistentShellManager;
@@ -11,7 +12,7 @@ struct ShellToolContext {
   StrView WorkingDirectory;
   const ShellCaptureIo* OutputIo;
   bool SandboxEnabled;
-  bool SandboxAllowNetwork;
+  bool NetworkOnApproval;
   const StrView* WritableRoots;
   u32 WritableRootCount;
   const StrView* DeniedReadPaths;
@@ -20,6 +21,11 @@ struct ShellToolContext {
 };
 
 Tool ShellTool(ShellToolContext* context = nullptr);
+
+// Returns false when the command runs unsandboxed; paths in out borrow from arena and shell.
+bool ShellSandbox_Resolve(Arena* arena, const ShellToolContext* shell,
+                          bool approved, ExecSandbox* out);
+StrView ShellSandbox_ApprovalNetwork(const ShellToolContext* shell);
 
 struct PersistentShellToolContext {
   PersistentShellManager* Manager;
