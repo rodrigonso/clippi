@@ -100,21 +100,50 @@ that matter a lot for real-world reliability and cost:
 
 ## Release footprint
 
-Measured from the published `v0.6.13` release archives, after checking each
+Measured from the published `v0.7.0` release archives, after checking each
 against its `.sha256` file:
 
 | Platform | Archive (bytes) | Executable (bytes) |
 | --- | ---: | ---: |
-| macOS arm64 | 765,512 | 1,585,416 |
-| Windows x86_64 | 954,443 | 1,823,744 |
-| Linux x86_64 | 2,906,572 | 6,730,912 |
+| macOS arm64 | 791,771 | 1,652,168 |
+| Windows x86_64 | 979,694 | 1,877,504 |
+| Linux x86_64 | 2,959,305 | 6,849,696 |
 
 - `clippi.exe` statically links the MSVC CRT and libcurl. The Linux
   executable also statically links musl and OpenSSL, which makes it larger.
-- **Windows startup:** `clippi --help` takes about 5 ms (median of 10 warm runs)
+- **Windows startup (`v0.6.13`):** `clippi --help` takes about 5 ms (median of 10 warm runs)
   and peaks at 4.2 MB RSS on a Ryzen 7 5800X3D. This does not cover a live
   session.
 - Set `CLIPPI_PRINT_MEM=1` to print peak RSS for any run.
+
+## Leaderboard Lite results
+
+[Leaderboard Lite](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite)
+is Hugging Face's board for community harnesses. Hugging Face runs every harness
+itself and counts a pass as a fail if the agent read answer material. Clippi
+`v0.6.13` ranks first with **69.3%** (95% interval 63.5% to 74.9%), as of
+December 31, 2026:
+
+| Model (effort) | Terminal-Bench 2.1 | DeepSWE v1.1 | Average | Cost / trial |
+| --- | ---: | ---: | ---: | ---: |
+| DeepSeek-V4.1-Flash (low) | 78.2% *(68/87)* | 70.0% *(35/50)* | 74.1% | $0.042 |
+| GLM-5.3-Flash (low) | 71.3% *(62/87)* | 70.0% *(35/50)* | 70.6% | $0.055 |
+| Inkling 2 Mini (max) | 62.1% *(54/87)* | 64.0% *(32/50)* | 63.0% | $0.211 |
+| **Overall** | **70.5%** | **68.0%** | **69.3%** | **$0.102** |
+
+- **Close at the top:** the intervals overlap, and Hugging Face marks nine
+  community harnesses, including Clippi, as tied for first.
+- **Against the main board:** the best main-board harness on the same tasks is
+  OpenCode at 66.8%. Main-board harnesses average three attempts per task;
+  community harnesses get one.
+- **Cost:** Clippi is on Hugging Face's cost frontier, so no harness there scores
+  as high for less.
+- **Setup:** 411 trials with the sandbox off (`--permission-mode yolo`), inside
+  the task containers. Lite results don't count toward the main board.
+
+The Terminal-Bench 2.1 and DeepSWE v1.1 sections below are our own runs. Their
+comparison rows were recorded by December 10, 2026, and the main board has added
+harnesses since.
 
 ## Terminal-Bench 2.1 results
 
