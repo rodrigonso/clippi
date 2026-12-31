@@ -7,6 +7,17 @@
 #include "base/thread.h"
 #include "check.h"
 
+#if defined(__SANITIZE_ADDRESS__)
+#define TEST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define TEST_ASAN 1
+#endif
+#endif
+#if defined(TEST_ASAN)
+#include <sanitizer/asan_interface.h>
+#endif
+
 static bool IsSingleLine(StrView text) {
   for (u32 i = 0; i < text.Length; i++) {
     if (text.Data[i] == '\n' || text.Data[i] == '\r') return false;
@@ -55,6 +66,9 @@ void TestArena() {
 
   ArenaTrim(&a, 0);
   CHECK_ALL(a.Used == 0, a.Committed == 0);
+#if defined(TEST_ASAN)
+  CHECK(!__asan_region_is_poisoned(a.Base, before));
+#endif
   byte* postZero = (byte*)ArenaAlloc(&a, 128, 16);
   postZero[0] = 7;
   postZero[127] = 9;
