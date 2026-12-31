@@ -139,7 +139,7 @@ void Gemini_FeedEvent(void* rawState, StrView, StrView data) {
 
   JsonValue* err = Json_Get(root, "error");
   if (Json_IsObject(err)) {
-    WireStream_SetError(b, Json_GetStr(err, "message"));
+    WireStream_SetError(b, Json_GetStr(err, "message"), root);
     WireStream_ResetEvent(b);
     return;
   }

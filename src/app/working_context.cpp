@@ -9,6 +9,7 @@
 #include "crypto/base64.h"
 #include "crypto/random.h"
 #include "json/json.h"
+#include "session/replay.h"
 #include "term/cell.h"
 #include "tools/exec.h"
 #include "tools/fs.h"
@@ -30,6 +31,7 @@ constexpr u64 MAX_TOTAL_IMAGE_B64_BYTES = 48ull * 1024ull * 1024ull;
 constexpr usize CONTEXT_ARENA_RESERVE = (usize)256 << 20;
 constexpr u32 RECENT_OUTPUT_TOKENS = 8000;
 constexpr u32 MIN_MASK_BYTES = 1024;
+constexpr StrView TRIM_NOTICE_PREFIX = SVL("[context trimmed: ");
 
 void AppendHex16(StrBuf* out, u64 value) {
   static const char* hex = "0123456789abcdef";
@@ -356,6 +358,7 @@ void ClearOverride(WorkingContextExtension* state) {
   state->RunHasActiveContext = false;
   state->OverrideDurableCount = 0;
   state->ActiveOverride = {};
+  state->Trimmed = false;
   ArenaReset(&state->OverrideMem);
   ArenaTrim(&state->OverrideMem, 0);
 }
@@ -373,6 +376,95 @@ void StoreOverride(WorkingContextExtension* state, const Array<Message>& message
   state->ActiveOverride = StoreMessages(&state->OverrideMem, messages);
   state->HasOverride = true;
   state->OverrideDurableCount = durableCount;
+}
+
+StrView TrimmedPath(Arena* arena, const WorkingContextExtension* state) {
+  return Fs_Join(arena, Fs_Parent(state->ContextPath), SVL("trimmed.jsonl"));
+}
+
+// Identifies the branch a trimmed view was cut from; navigation can move off it.
+StrView DurableKey(Arena* arena, const Array<Message>& durable, u32 count) {
+  StrBuf digests = StrBuf_Make(arena, count * 64);
+  byte digest[SHA256_DIGEST_SIZE];
+  for (u32 i = 0; i < count; i++) {
+    const Message& msg = durable.Data[i];
+    StrBuf_AppendU64(&digests, msg.Timestamp);
+    StrBuf_Append(&digests, msg.ToolCallId);
+    for (u32 c = 0; c < msg.Content.Count; c++) {
+      StrView text = msg.Content.Data[c].Text;
+      Sha256((const byte*)text.Data, text.Length, digest);
+      StrBuf_Append(&digests, StrView{(const char*)digest, SHA256_DIGEST_SIZE});
+    }
+  }
+  Sha256((const byte*)digests.Data, digests.Length, digest);
+  return Base64Encode(arena, digest, SHA256_DIGEST_SIZE);
+}
+
+void SaveTrimmed(const WorkingContextExtension* state, const Array<Message>& durable) {
+  if (state->OwnedTempPath || !state->ContextPath.Length) return;
+  Arena scratch = ArenaCreate(CONTEXT_ARENA_RESERVE);
+  StrBuf out = StrBuf_Make(&scratch, 1 << 16);
+  JsonWriter header = {};
+  JsonWrite_Begin(&header, &out);
+  JsonWrite_U64(&header, "durableCount", state->OverrideDurableCount);
+  JsonWrite_String(&header, "durableKey",
+                   DurableKey(&scratch, durable, state->OverrideDurableCount));
+  JsonWrite_End(&header);
+  StrBuf_AppendChar(&out, '\n');
+
+  SessionRecord record = {};
+  record.SchemaVersion = SESSION_SCHEMA_VERSION;
+  record.Seq = 1;
+  record.SessionId = record.EntryId = DurableId_Generate();
+  record.Kind = SessionRecordKind::Message;
+  record.MessageEntry.ParentId = record.EntryId;
+  bool ok = true;
+  for (u32 i = 0; ok && i < state->ActiveOverride.Count; i++) {
+    record.MessageEntry.Value = state->ActiveOverride.Data[i];
+    ok = SessionResult_IsOk(SessionRecord_Encode(&out, &record));
+    StrBuf_AppendChar(&out, '\n');
+  }
+  StrView path = TrimmedPath(&scratch, state);
+  ok = ok && ConfigFile_EnsureParentDir(&scratch, path) &&
+       File_WriteAtomic(&scratch, path, StrBuf_View(&out)) == FileIoResult::Success;
+  if (!ok) fprintf(stderr, "warning: could not save the trimmed context for resume\n");
+  ArenaRelease(&scratch);
+}
+
+bool TakeLine(StrView* text, StrView* line) {
+  const char* end =
+      text->Length ? (const char*)memchr(text->Data, '\n', text->Length) : nullptr;
+  if (!end) return false;
+  *line = {text->Data, (u32)(end - text->Data)};
+  *text = {end + 1, text->Length - line->Length - 1};
+  return true;
+}
+
+void RestoreTrimmed(WorkingContextExtension* state, const Array<Message>& durable) {
+  Arena scratch = ArenaCreate(CONTEXT_ARENA_RESERVE);
+  StrView text = {};
+  StrView line = {};
+  if (File_ReadAll(&scratch, TrimmedPath(&scratch, state), &text) ==
+          FileIoResult::Success &&
+      TakeLine(&text, &line)) {
+    JsonValue* header = Json_ParseCopy(&scratch, line);
+    i64 count = Json_GetInt(header, "durableCount", 0);
+    bool ok = count > 0 && count <= durable.Count &&
+              StrView_Eq(Json_GetStr(header, "durableKey"),
+                         DurableKey(&scratch, durable, (u32)count));
+    Array<Message> view = Array_Make<Message>(&scratch, 64);
+    while (ok && TakeLine(&text, &line)) {
+      SessionRecord record = {};
+      ok = SessionResult_IsOk(SessionRecord_Decode(&scratch, line, &record)) &&
+           record.Kind == SessionRecordKind::Message;
+      if (ok) Array_Push(&view, record.MessageEntry.Value);
+    }
+    if (ok && view.Count) {
+      StoreOverride(state, view, (u32)count);
+      state->Trimmed = true;
+    }
+  }
+  ArenaRelease(&scratch);
 }
 
 bool LoadImagePart(Arena* outArena, StrView workingDir, StrView path,
@@ -801,24 +893,26 @@ StrView RetrievalPrefix(Arena* arena, StrView path, bool powerShell) {
   return StrBuf_View(&prefix);
 }
 
+// With no output kept, results a handoff would leave alone are shortened too.
 bool MaskOldOutputs(WorkingContextExtension* state, Arena* arena,
-                    Array<Message>* messages) {
+                    Array<Message>* messages, u32 keepTokens) {
   Array<Observation> outputs = {nullptr, 0, 0, arena};
   bool powerShell = Exec_UsesPowerShell();
   u32 overhead = powerShell ? 256 : 112;
   u32 recent = 0;
   for (u32 i = messages->Count; i > 0; i--) {
     const Message& msg = messages->Data[i - 1];
-    if (msg.Kind != Role::ToolResult || msg.IsError || !IsShell(msg.ToolName) ||
-        msg.Content.Count != 1 || msg.Content.Data[0].Kind != ContentKind::Text)
+    if (msg.Kind != Role::ToolResult || (msg.IsError && keepTokens) ||
+        !IsShell(msg.ToolName) || msg.Content.Count != 1 ||
+        msg.Content.Data[0].Kind != ContentKind::Text)
       continue;
     StrView text = msg.Content.Data[0].Text;
     u32 headerBytes = 0;
     if (StrView_EqCStr(msg.ToolName, "persistent_shell")) {
       headerBytes = PersistentShellHeaderBytes(text);
-      if (!headerBytes) continue;
+      if (!headerBytes && keepTokens) continue;
     }
-    if (recent < RECENT_OUTPUT_TOKENS) {
+    if (recent < keepTokens) {
       recent += AgentContext_EstimateMessageTokens(&msg);
       continue;
     }
@@ -854,6 +948,83 @@ bool MaskOldOutputs(WorkingContextExtension* state, Arena* arena,
   return true;
 }
 
+bool IsTrimNotice(const Message& msg) {
+  return msg.Kind == Role::User && msg.Content.Count &&
+         StrView_StartsWith(msg.Content.Data[0].Text, TRIM_NOTICE_PREFIX);
+}
+
+u32 LastStep(const Array<Message>& messages) {
+  for (u32 i = messages.Count; i > 0; i--)
+    if (messages.Data[i - 1].Kind == Role::Assistant &&
+        SessionReplay_ShouldReplayAssistant(messages.Data[i - 1]))
+      return i - 1;
+  return messages.Count;
+}
+
+// Drops from the oldest end: a step is an assistant message and its tool results.
+void DropOldest(Array<Message>* messages, bool users, u32 target) {
+  u32 tokens = AgentContext_EstimateContextTokens(messages->Data, messages->Count);
+  u32 keepFrom = LastStep(*messages);
+  if (users) {
+    keepFrom = messages->Count;
+    while (keepFrom && messages->Data[keepFrom - 1].Kind != Role::User) keepFrom--;
+    if (keepFrom) keepFrom--;
+  }
+  bool drop = false;
+  u32 kept = 0;
+  for (u32 i = 0; i < messages->Count; i++) {
+    const Message msg = messages->Data[i];
+    if (i >= keepFrom)
+      drop = false;
+    else if (msg.Kind == Role::User)
+      drop = users && tokens > target && !IsTrimNotice(msg);
+    else if (msg.Kind == Role::Assistant)
+      drop = !users && tokens > target;
+    if (drop)
+      tokens -= AgentContext_EstimateMessageTokens(&msg);
+    else
+      messages->Data[kept++] = msg;
+  }
+  messages->Count = kept;
+}
+
+bool TrimContext(WorkingContextExtension* state, Arena* arena, Array<Message>* messages) {
+  u32 before = AgentContext_EstimateContextTokens(messages->Data, messages->Count);
+  u32 target = (state->ContextWindow ? ClippiMin(before, state->ContextWindow) : before) / 2;
+  if (state->ContextPath.Length) {
+    MaskOldOutputs(state, arena, messages, ClippiMin(RECENT_OUTPUT_TOKENS, target / 2));
+    u32 lastStep = LastStep(*messages);
+    u32 fixed = 0;
+    for (u32 i = 0; i < messages->Count; i++)
+      if (i >= lastStep || messages->Data[i].Kind == Role::User)
+        fixed += AgentContext_EstimateMessageTokens(&messages->Data[i]);
+    if (fixed > target) MaskOldOutputs(state, arena, messages, 0);
+  }
+  DropOldest(messages, false, target);
+  DropOldest(messages, true, target);
+  if (AgentContext_EstimateContextTokens(messages->Data, messages->Count) >= before)
+    return false;
+
+  if (!IsTrimNotice(messages->Data[0])) {
+    StrBuf notice = StrBuf_Make(arena, 320);
+    StrBuf_Append(&notice, TRIM_NOTICE_PREFIX);
+    StrBuf_AppendCStr(&notice,
+                      "this conversation outgrew the context window, so older messages were "
+                      "dropped or shortened. Shortened outputs say how to retrieve them.");
+    if (state->TranscriptPath.Length) {
+      StrBuf_AppendCStr(&notice, " Full transcript: ");
+      StrBuf_Append(&notice, state->TranscriptPath);
+    }
+    StrBuf_AppendChar(&notice, ']');
+    Array_Push(messages, Message{});
+    memmove(messages->Data + 1, messages->Data, (messages->Count - 1) * sizeof(Message));
+    messages->Data[0] = Message_User(arena, StrBuf_View(&notice));
+  }
+  StripMismatchedSignatures(UnchangedPrefixCount(state->LastSentMessages, *messages),
+                            messages);
+  return true;
+}
+
 SessionResult HookBeforeRun(void* user, Arena*, Message*) {
   WorkingContextExtension* state = (WorkingContextExtension*)user;
   state->RunHasActiveContext = false;
@@ -866,6 +1037,10 @@ SessionResult HookBeforeContext(void* user, Arena* arena, AgentTurnKind turn,
   if (turn != AgentTurnKind::Run || !ioMessages) return SessionResult_Ok();
 
   if (!state->RunHasActiveContext) {
+    if (state->RestorePending) {
+      state->RestorePending = false;
+      RestoreTrimmed(state, *ioMessages);
+    }
     // Identify the previous model before splicing edits that may omit its metadata.
     u32 durableCount = ioMessages->Count;
     bool switching = ShouldHandoff(state, *ioMessages);
@@ -877,7 +1052,7 @@ SessionResult HookBeforeContext(void* user, Arena* arena, AgentTurnKind turn,
         Array_Push(&spliced, ioMessages->Data[i]);
       *ioMessages = spliced;
     }
-    if (switching && MaskOldOutputs(state, arena, ioMessages))
+    if (switching && MaskOldOutputs(state, arena, ioMessages, RECENT_OUTPUT_TOKENS))
       StoreOverride(state, *ioMessages, durableCount);
   }
 
@@ -911,7 +1086,8 @@ Array<Message> WithTurn(Arena* arena, const Array<Message>& sent, const Message*
 SessionResult HookAfterProvider(void* user, Arena* arena, AgentTurnKind turn,
                                 u32, Message* ioAssistant) {
   WorkingContextExtension* state = (WorkingContextExtension*)user;
-  if (turn != AgentTurnKind::Run || !ioAssistant) return SessionResult_Ok();
+  if (turn != AgentTurnKind::Run || !ioAssistant || ioAssistant->ContextOverflow)
+    return SessionResult_Ok();
 
   state->TurnIndex++;
   const Usage& use = ioAssistant->Use;
@@ -938,6 +1114,32 @@ SessionResult HookAfterProvider(void* user, Arena* arena, AgentTurnKind turn,
     }
     WriteSnapshot(state, live.Data, live.Count, state->LastSentMessages.Count);
   }
+  return SessionResult_Ok();
+}
+
+SessionResult HookContextOverflow(void* user, Arena* arena, const AgentTurnContext* context,
+                                  u32 retryIndex, Message* ioAssistant,
+                                  AgentNextTurnUpdate* out) {
+  WorkingContextExtension* state = (WorkingContextExtension*)user;
+  Array<Message> trimmed = CloneMessages(arena, state->LastSentMessages, 1);
+  if (retryIndex >= AGENT_CONTEXT_OVERFLOW_RETRIES || !TrimContext(state, arena, &trimmed)) {
+    StrBuf error = StrBuf_Make(arena, 320);
+    StrBuf_AppendCStr(&error, "the conversation does not fit the context window of ");
+    StrBuf_Append(&error, ioAssistant->Model.Length ? ioAssistant->Model : SVL("this model"));
+    StrBuf_AppendCStr(&error,
+                      ", even with older context trimmed. Start a new session (/clear), switch "
+                      "to a model with a larger window (/model), or send a shorter message. "
+                      "Provider error: ");
+    StrBuf_Append(&error, ioAssistant->ErrorMessage);
+    ioAssistant->ErrorMessage = StrBuf_View(&error);
+    return SessionResult_Ok();
+  }
+  StoreOverride(state, trimmed, context->Context.Count);
+  state->RunHasActiveContext = true;
+  state->Trimmed = true;
+  SaveTrimmed(state, context->Context);
+  out->HasContext = true;
+  out->Context = trimmed;
   return SessionResult_Ok();
 }
 
@@ -1043,6 +1245,7 @@ SessionResult HookPrepareNextTurn(void* user, Arena* arena,
     AppendNoticeToMessages(arena, &edited, StrBuf_View(&notice));
 
     StoreOverride(state, edited, context->Context.Count);
+    if (state->Trimmed) SaveTrimmed(state, context->Context);
     state->ContextTokens =
         AgentContext_EstimateContextTokens(edited.Data, edited.Count);
     WriteSnapshot(state, edited.Data, edited.Count, preservedCount);
@@ -1075,6 +1278,7 @@ SessionResult HookPrepareNextTurn(void* user, Arena* arena,
 SessionResult HookBeforeNavigation(void* user, Arena*, DurableId*) {
   WorkingContextExtension* state = (WorkingContextExtension*)user;
   ClearOverride(state);
+  state->RestorePending = !state->OwnedTempPath && state->ContextPath.Length;
   state->HasLastWrittenHash = false;
   return SessionResult_Ok();
 }
@@ -1102,6 +1306,8 @@ void ExtensionSessionChanged(void* user, const AppSessionContext* session) {
   state->StartedMs = NowMillis();
   state->TurnToolCallCount = 0;
   state->TurnToolsCompleted = 0;
+  state->TranscriptPath = {};
+  state->RestorePending = false;
 
   if (!session) return;
   state->WorkingDirectory =
@@ -1109,6 +1315,8 @@ void ExtensionSessionChanged(void* user, const AppSessionContext* session) {
   if (session->ArtifactDirectory.Length) {
     state->ContextPath = Fs_Join(&state->SessionMem, session->ArtifactDirectory,
                                  SVL("context.json"));
+    state->TranscriptPath = StrView_Dup(&state->SessionMem, session->TranscriptPath);
+    state->RestorePending = true;
   } else {
     state->ContextPath = MakeTempContextPath(&state->SessionMem);
     state->OwnedTempPath = state->ContextPath.Length > 0;
@@ -1147,6 +1355,7 @@ AppExtension WorkingContext_Make(WorkingContextExtension* state) {
   ext.Hooks.BeforeContext = HookBeforeContext;
   ext.Hooks.BeforeProvider = HookBeforeProvider;
   ext.Hooks.AfterProvider = HookAfterProvider;
+  ext.Hooks.OnContextOverflow = HookContextOverflow;
   ext.Hooks.AfterTool = HookAfterTool;
   ext.Hooks.PrepareNextTurn = HookPrepareNextTurn;
   ext.Hooks.BeforeNavigation = HookBeforeNavigation;

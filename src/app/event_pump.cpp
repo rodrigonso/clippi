@@ -52,6 +52,11 @@ void ReplSink(void*, const AgentHarnessEvent* ev) {
         putchar('\n');
       break;
     case AgentHarnessEventKind::TransientRetryStart:
+      if (ev->Retry.Layer == RetryLayer::ContextOverflow) {
+        fprintf(stderr, "\n%s (retry %u of %u)\n", CONTEXT_TRIMMED_NOTICE,
+                ev->Retry.Attempt, ev->Retry.MaxAttempts);
+        break;
+      }
       fprintf(stderr, "\nretrying %s in %u ms (retry %u of %u): %.*s\n",
               ev->Retry.Layer == RetryLayer::ProviderRequest
                   ? "provider request"

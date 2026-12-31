@@ -91,6 +91,10 @@ void TuiBridge_HarnessEvent(void* user, const AgentHarnessEvent* ev) {
       break;
     }
     case AgentHarnessEventKind::TransientRetryStart:
+      if (ev->Retry.Layer == RetryLayer::ContextOverflow) {
+        if (ev->Retry.Attempt == 1) Tui_CommandNotice(t, SV(CONTEXT_TRIMMED_NOTICE));
+        break;
+      }
       Tui_RetryStarted(t, ev->Retry.Layer == RetryLayer::ProviderRequest,
                        ev->Retry.DelayMs, ev->Retry.Attempt,
                        ev->Retry.MaxAttempts);

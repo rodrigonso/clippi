@@ -10,6 +10,8 @@
 #include "crypto/base64.h"
 #include "crypto/random.h"
 #include "json/json.h"
+#include "script_provider.h"
+#include "session/jsonl_repository.h"
 #include "tools/exec.h"
 #include "tools/fs.h"
 #include "check.h"
@@ -852,6 +854,324 @@ void TestPrefixEditStripsCompletedSignatures(Arena* arena) {
   app.Shutdown(app.User);
 }
 
+struct WindowProvider {
+  ScriptProvider Script;
+  u32 LimitTokens;
+  u32 Rejections;
+  bool RequestsPaired;
+  Arena* Mem;
+  Array<Message> LastSent;
+};
+
+bool ToolCallsPaired(const LlmContext* context) {
+  u32 pending = 0;
+  for (u32 i = 0; i < context->MessageCount; i++) {
+    const Message& msg = context->Messages[i];
+    if (msg.Kind == Role::ToolResult) {
+      const Message* call = &msg;
+      while (call > context->Messages && call->Kind == Role::ToolResult) call--;
+      bool found = false;
+      for (u32 c = 0; c < call->Content.Count; c++)
+        found |= call->Content.Data[c].Kind == ContentKind::ToolCall &&
+                 StrView_Eq(call->Content.Data[c].ToolId, msg.ToolCallId);
+      if (!found || !pending) return false;
+      pending--;
+      continue;
+    }
+    if (pending) return false;
+    for (u32 c = 0; c < msg.Content.Count; c++)
+      if (msg.Content.Data[c].Kind == ContentKind::ToolCall) pending++;
+  }
+  return pending == 0;
+}
+
+bool WindowProvider_Stream(void* ctx, Arena* arena, const Model* model, const LlmContext* context,
+                           const StreamOptions* options, StreamSink sink, Message* out) {
+  WindowProvider* window = (WindowProvider*)ctx;
+  window->RequestsPaired = window->RequestsPaired && ToolCallsPaired(context);
+  if (AgentContext_EstimateContextTokens(context->Messages, context->MessageCount) >
+      window->LimitTokens) {
+    window->Rejections++;
+    *out = Message_AssistantEmpty(arena);
+    out->Stop = StopReason::Error;
+    out->Model = SVL("script");
+    out->ErrorMessage = SVL("HTTP 400: prompt is too long: 500 tokens > 429 maximum");
+    out->ContextOverflow = true;
+    return false;
+  }
+  window->LastSent = Array_Make<Message>(window->Mem, context->MessageCount);
+  for (u32 i = 0; i < context->MessageCount; i++)
+    Array_Push(&window->LastSent, Message_Clone(window->Mem, context->Messages[i]));
+  bool ok = ScriptProvider_Stream(&window->Script, arena, model, context, options, sink, out);
+  Array<Content> content = Array_Make<Content>(arena, out->Content.Count + 1);
+  Array_Push(&content, Content_Thinking(SVL("thought")));
+  content.Data[0].Signature = SVL("opaque");
+  for (u32 i = 0; i < out->Content.Count; i++) Array_Push(&content, out->Content.Data[i]);
+  out->Content = content;
+  return ok;
+}
+
+bool BulkyShell(void* ctx, Arena* arena, StrView, const ToolArgs* args, volatile i32*,
+                const ToolUpdateSink*, ToolResult* out, StrBuf*) {
+  StrView marker = ToolArgs_GetStr(args, "marker");
+  if (StrView_EqCStr(marker, "edit")) {
+    StrView path = ((WorkingContextExtension*)ctx)->ContextPath;
+    StrBuf edited = StrBuf_Make(arena, 1024);
+    StrView disk = ReadText(arena, path);
+    constexpr StrView from = SVL("begin the work");
+    for (u32 i = 0; i < disk.Length; i++) {
+      if (StrView_StartsWith({disk.Data + i, disk.Length - i}, from)) {
+        StrBuf_AppendCStr(&edited, "begin the edited work");
+        i += from.Length - 1;
+      } else {
+        StrBuf_AppendChar(&edited, disk.Data[i]);
+      }
+    }
+    WriteText(arena, path, StrBuf_View(&edited));
+  }
+  StrBuf text = StrBuf_Make(arena, 24000);
+  u32 bytes = StrView_EqCStr(marker, "edit") ? 64 : 20000;
+  while (text.Length < bytes) {
+    StrBuf_Append(&text, marker);
+    StrBuf_AppendChar(&text, ' ');
+  }
+  out->Content = Array_Make<Content>(arena, 1);
+  Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
+  return true;
+}
+
+struct OverflowSession {
+  JsonlRepository Store;
+  SessionInfo Info;
+  Tool Shell;
+  WorkingContextExtension Context;
+  AgentHarness* Harness;
+  AppExtension App;
+};
+
+void OpenOverflowSession(Arena* arena, OverflowSession* session, StrView root,
+                         WindowProvider* provider, DurableId resume = {}) {
+  JsonlRepository_Init(&session->Store, root);
+  SessionRepository repository = JsonlRepository_AsRepository(&session->Store);
+  SessionLog log = {};
+  if (DurableId_IsSet(resume)) {
+    SessionOpenOptions open = {resume, SVL("project"), true};
+    CHECK(SessionResult_IsOk(repository.Open(repository.Ctx, arena, &open, &log, &session->Info)));
+  } else {
+    SessionCreateOptions create = {};
+    create.ProjectKey = SVL("project");
+    create.WorkingDirectory = root;
+    CHECK(SessionResult_IsOk(
+        repository.Create(repository.Ctx, arena, &create, &log, &session->Info)));
+  }
+  session->Shell.Name = SVL("shell");
+  session->Shell.Description = SVL("bulky output");
+  session->Shell.ParamsJsonSchema = SVL("{\"type\":\"object\"}");
+  session->Shell.Ctx = &session->Context;
+  session->Shell.Execute = BulkyShell;
+
+  AgentHarnessConfig config = {};
+  config.SystemPrompt = SVL("system");
+  config.ModelInfo.Id = SVL("script");
+  config.ModelInfo.Provider = SVL("script");
+  config.Tools = &session->Shell;
+  config.ToolCount = 1;
+  config.ProviderImpl = {provider, WindowProvider_Stream};
+  config.PermissionMode = AgentPermissionMode::Yolo;
+  config.Retry.Enabled = true;
+  config.Retry.MaxRetries = 3;
+  config.Retry.BaseDelayMs = 1;
+  session->Harness = ArenaPushStruct(arena, AgentHarness);
+  *session->Harness = {};
+  CHECK(SessionResult_IsOk(AgentHarness_Init(session->Harness, log, &config)));
+  WorkingContext_Init(&session->Context, &session->Harness->Config);
+  session->App = WorkingContext_Make(&session->Context);
+  session->Harness->Config.Hooks = session->App.Hooks;
+
+  AppSessionContext context = {};
+  context.WorkingDirectory = root;
+  context.TranscriptPath = JsonlRepository_SessionPath(arena, &session->Store, SVL("project"),
+                                                       session->Info.SessionId);
+  context.ArtifactDirectory = JsonlRepository_SessionDir(arena, &session->Store, SVL("project"),
+                                                         session->Info.SessionId);
+  session->App.SessionChanged(session->App.User, &context);
+}
+
+void CloseOverflowSession(OverflowSession* session) {
+  CHECK(SessionResult_IsOk(AgentHarness_Close(session->Harness)));
+  session->App.Shutdown(session->App.User);
+  JsonlRepository_Destroy(&session->Store);
+}
+
+StrView MessageText(const Message& msg) {
+  for (u32 i = 0; i < msg.Content.Count; i++)
+    if (msg.Content.Data[i].Kind == ContentKind::Text) return msg.Content.Data[i].Text;
+  return {};
+}
+
+void CheckSentPrefix(const Array<Message>& before, const Array<Message>& after) {
+  CHECK(before.Count && after.Count >= before.Count);
+  for (u32 i = 0; i < before.Count && i < after.Count; i++) {
+    const Message& a = before.Data[i];
+    const Message& b = after.Data[i];
+    CHECK_ALL(a.Kind == b.Kind, a.Content.Count == b.Content.Count,
+              StrView_Eq(a.ToolCallId, b.ToolCallId));
+    for (u32 c = 0; c < a.Content.Count && c < b.Content.Count; c++)
+      CHECK_ALL(StrView_Eq(a.Content.Data[c].Text, b.Content.Data[c].Text),
+                StrView_Eq(a.Content.Data[c].Signature, b.Content.Data[c].Signature));
+  }
+}
+
+void TestOverflowTrimsRetriesAndResumes(Arena* arena) {
+  StrView root = MakeTempDir(arena, "overflow");
+  static const char* const kMarkers[] = {"one", "two", "three", "four", "five", "six", "edit"};
+  constexpr u32 kSteps = sizeof(kMarkers) / sizeof(kMarkers[0]);
+  ScriptToolCall calls[kSteps] = {};
+  ScriptStep steps[kSteps + 2] = {};
+  for (u32 i = 0; i < kSteps; i++) {
+    StrBuf args = StrBuf_Make(arena, 32);
+    StrBuf_AppendCStr(&args, "{\"marker\":\"");
+    StrBuf_AppendCStr(&args, kMarkers[i]);
+    StrBuf_AppendCStr(&args, "\"}");
+    calls[i] = {SVL("shell"), SV(kMarkers[i]), StrBuf_View(&args)};
+    steps[i].Tools = &calls[i];
+    steps[i].ToolCount = 1;
+  }
+  steps[kSteps].Text = SVL("all done");
+  steps[kSteps + 1].Text = SVL("still here");
+  // Five outputs of about 5000 tokens fit; the sixth does not.
+  WindowProvider provider = {{steps, kSteps + 2, 0}, 28000, 0, true, arena, {}};
+
+  OverflowSession live = {};
+  OpenOverflowSession(arena, &live, root, &provider);
+  AgentHarnessWatch* watch = ArenaPushStruct(arena, AgentHarnessWatch);
+  *watch = {};
+  CHECK(SessionResult_IsOk(AgentHarness_Watch(live.Harness, 128, watch)));
+  CHECK(SessionResult_IsOk(AgentHarness_Run(live.Harness, SVL("begin the work"))));
+  CHECK_ALL(provider.Rejections == 1, provider.RequestsPaired,
+            provider.Script.Index == kSteps + 1);
+
+  u32 announced = 0;
+  for (;;) {
+    AgentHarnessEvent event = {};
+    if (!SessionResult_IsOk(AgentHarness_WatchNext(arena, watch, &event)) ||
+        event.Kind == AgentHarnessEventKind::TransientAgentEnd)
+      break;
+    if (event.Kind == AgentHarnessEventKind::TransientRetryStart &&
+        event.Retry.Layer == RetryLayer::ContextOverflow)
+      announced++;
+  }
+  CHECK(announced == 1);
+  CHECK(SessionResult_IsOk(AgentHarness_WatchClose(watch)));
+
+  Array<Message> sent = provider.LastSent;
+  CHECK(sent.Count > 4);
+  CHECK_ALL(StrView_StartsWith(MessageText(sent.Data[0]), SVL("[context trimmed: ")),
+            StrView_Contains(MessageText(sent.Data[0]), ".jsonl"),
+            StrView_EqCStr(MessageText(sent.Data[1]), "begin the edited work"));
+  bool masked = false, newestIntact = false;
+  for (u32 i = 0; i < sent.Count; i++) {
+    StrView text = MessageText(sent.Data[i]);
+    masked |= StrView_StartsWith(text, SVL("[Earlier output. Retrieve: "));
+    newestIntact |= StrView_StartsWith(text, SVL("six six")) && text.Length >= 20000;
+  }
+  CHECK_ALL(masked, newestIntact);
+
+  SessionReduction snapshot = {};
+  CHECK(SessionResult_IsOk(AgentHarness_Snapshot(arena, live.Harness, &snapshot)));
+  u32 originals = 0;
+  for (u32 i = 0; i < snapshot.RecordCount; i++) {
+    const SessionRecord& record = snapshot.Records[i];
+    if (record.Kind != SessionRecordKind::Message) continue;
+    StrView text = MessageText(record.MessageEntry.Value);
+    CHECK(!StrView_Contains(text, "[context trimmed: "));
+    if (record.MessageEntry.Value.Kind == Role::ToolResult && text.Length >= 20000) originals++;
+    if (record.MessageEntry.Value.Kind == Role::User)
+      CHECK(StrView_EqCStr(text, "begin the work"));
+  }
+  CHECK(originals == 6);
+  DurableId id = live.Info.SessionId;
+  CloseOverflowSession(&live);
+
+  OverflowSession resumed = {};
+  OpenOverflowSession(arena, &resumed, root, &provider, id);
+  CHECK(SessionResult_IsOk(AgentHarness_Run(resumed.Harness, SVL("carry on"))));
+  CHECK_ALL(provider.Rejections == 1, provider.RequestsPaired,
+            provider.LastSent.Count == sent.Count + 2);
+  CheckSentPrefix(sent, provider.LastSent);
+
+  // Navigating before the trim must not resurrect a view of messages that are gone.
+  CHECK(SessionResult_IsOk(AgentHarness_Snapshot(arena, resumed.Harness, &snapshot)));
+  DurableId first = {};
+  for (u32 i = 0; i < snapshot.RecordCount && !DurableId_IsSet(first); i++)
+    if (snapshot.Records[i].Kind == SessionRecordKind::Message)
+      first = snapshot.Records[i].EntryId;
+  CHECK(SessionResult_IsOk(AgentHarness_Navigate(resumed.Harness, first)));
+  CHECK(SessionResult_IsOk(AgentHarness_Run(resumed.Harness, SVL("other branch"))));
+  CHECK(provider.LastSent.Count == 2);
+  CHECK(StrView_EqCStr(MessageText(provider.LastSent.Data[0]), "begin the work"));
+  CloseOverflowSession(&resumed);
+  Fs_RemoveTree(arena, root);
+}
+
+void TestOverflowGivesUpAndRecovers(Arena* arena) {
+  StrView root = MakeTempDir(arena, "overflow_limit");
+  WindowProvider provider = {{nullptr, 0, 0}, 1000000, 0, true, arena, {}};
+  OverflowSession session = {};
+  OpenOverflowSession(arena, &session, root, &provider);
+
+  StrBuf large = StrBuf_Make(arena, 40000);
+  while (large.Length < 40000) StrBuf_AppendCStr(&large, "words ");
+  CHECK(SessionResult_IsOk(AgentHarness_Run(session.Harness, StrBuf_View(&large))));
+  CHECK(SessionResult_IsOk(AgentHarness_Run(session.Harness, StrBuf_View(&large))));
+
+  // Only old user messages are left to drop, and the newest one must survive.
+  provider.LimitTokens = 9000;
+  CHECK(SessionResult_IsOk(AgentHarness_Run(session.Harness, SVL("short question"))));
+  CHECK_ALL(provider.Rejections == 1, provider.RequestsPaired);
+  Array<Message> sent = provider.LastSent;
+  CHECK(sent.Count >= 2);
+  CHECK_ALL(StrView_StartsWith(MessageText(sent.Data[0]), SVL("[context trimmed: ")),
+            StrView_EqCStr(MessageText(sent.Data[sent.Count - 1]), "short question"));
+
+  provider.LimitTokens = 0;
+  provider.Rejections = 0;
+  SessionResult failed = AgentHarness_Run(session.Harness, StrBuf_View(&large));
+  CHECK_ALL(failed.Status == SessionStatus::ProviderError,
+            provider.Rejections >= 1,
+            provider.Rejections <= AGENT_CONTEXT_OVERFLOW_RETRIES + 1,
+            StrView_Contains(failed.Message, "does not fit the context window of script"),
+            StrView_Contains(failed.Message, "/clear"),
+            StrView_Contains(failed.Message, "prompt is too long"));
+
+  provider.LimitTokens = 9000;
+  provider.Rejections = 0;
+  CHECK(SessionResult_IsOk(AgentHarness_Run(session.Harness, SVL("shorter"))));
+  CHECK_ALL(provider.Rejections == 1, provider.RequestsPaired);
+  CloseOverflowSession(&session);
+  Fs_RemoveTree(arena, root);
+}
+
+void TestOverflowRetriesAreBounded(Arena* arena) {
+  StrView root = MakeTempDir(arena, "overflow_bound");
+  WindowProvider provider = {{nullptr, 0, 0}, 1000000, 0, true, arena, {}};
+  OverflowSession session = {};
+  OpenOverflowSession(arena, &session, root, &provider);
+  StrBuf prompt = StrBuf_Make(arena, 2048);
+  while (prompt.Length < 2000) StrBuf_AppendCStr(&prompt, "words ");
+  for (u32 i = 0; i < 16; i++)
+    CHECK(SessionResult_IsOk(AgentHarness_Run(session.Harness, StrBuf_View(&prompt))));
+
+  // Every trim still finds something to drop, so only the retry limit ends this.
+  provider.LimitTokens = 0;
+  SessionResult failed = AgentHarness_Run(session.Harness, SVL("last"));
+  CHECK_ALL(failed.Status == SessionStatus::ProviderError,
+            provider.Rejections == AGENT_CONTEXT_OVERFLOW_RETRIES + 1,
+            provider.RequestsPaired, StrView_Contains(failed.Message, "/clear"));
+  CloseOverflowSession(&session);
+  Fs_RemoveTree(arena, root);
+}
+
 }
 
 void TestWorkingContext() {
@@ -862,5 +1182,8 @@ void TestWorkingContext() {
   TestValidationRollback(&arena);
   TestLargeMultiImagePayload(&arena);
   TestPrefixEditStripsCompletedSignatures(&arena);
+  TestOverflowTrimsRetriesAndResumes(&arena);
+  TestOverflowGivesUpAndRecovers(&arena);
+  TestOverflowRetriesAreBounded(&arena);
   ArenaRelease(&arena);
 }

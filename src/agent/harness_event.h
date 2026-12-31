@@ -10,7 +10,7 @@ struct AgentHarness;
 constexpr u32 AGENT_HARNESS_MAX_WATCHERS = 8;
 constexpr u32 AGENT_HARNESS_MAX_WATCH_EVENTS = 256;
 
-enum class RetryLayer : u8 { ProviderRequest, AssistantTurn };
+enum class RetryLayer : u8 { ProviderRequest, AssistantTurn, ContextOverflow };
 
 enum class AgentPermissionReviewOutcome : u8 {
   Allow,

@@ -327,7 +327,10 @@ void Anthropic_FeedEvent(void* rawState, StrView eventName, StrView data) {
         b->Stop = StopReason::ToolUse;
       else if (Eq(reason, "refusal"))
         WireStream_SetError(b, SVL("model refused to complete the response"));
-      else
+      else if (Eq(reason, "model_context_window_exceeded")) {
+        WireStream_SetError(b, SVL("the response filled the model's context window"));
+        b->Msg->ContextOverflow = true;
+      } else
         b->Stop = b->SawTool ? StopReason::ToolUse : StopReason::Stop;
     }
     JsonValue* usage = Json_Get(root, "usage");
@@ -346,7 +349,7 @@ void Anthropic_FeedEvent(void* rawState, StrView eventName, StrView data) {
   } else if (Eq(type, "error")) {
     StrView msg = Json_GetStr(Json_Get(root, "error"), "message");
     if (!msg.Length) msg = Json_GetStr(root, "message");
-    WireStream_SetError(b, msg);
+    WireStream_SetError(b, msg, root);
   }
   WireStream_ResetEvent(b);
 }

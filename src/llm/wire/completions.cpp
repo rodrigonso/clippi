@@ -233,7 +233,7 @@ void Completions_FeedEvent(void* rawState, StrView, StrView data) {
     StrView msg = Json_IsObject(err)
                       ? Json_GetStr(err, "message")
                       : (Json_IsString(err) ? err->Str : StrView{});
-    WireStream_SetError(b, msg);
+    WireStream_SetError(b, msg, root);
     WireStream_ResetEvent(b);
     return;
   }
