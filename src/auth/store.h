@@ -23,6 +23,8 @@ bool AuthStore_Delete(Arena* arena, StrView path, StrView providerId);
 bool AuthStore_WriteLocked(Arena* arena, const AuthStoreLock* held, StrView path,
                            StrView providerId, const Credential* cred);
 
+// One `security -i` input line, or empty if the secret would not survive the trip.
+StrView AuthStore_SecurityAddCommand(Arena* arena, StrView name, StrView secret);
 bool AuthStore_ReadKeychain(Arena* arena, StrView fallbackAuthPath, StrView name,
                             StrView* outSecret);
 bool AuthStore_WriteKeychain(Arena* arena, StrView fallbackAuthPath, StrView name,

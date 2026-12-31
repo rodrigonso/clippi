@@ -10,6 +10,7 @@
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -395,20 +396,72 @@ bool ReadKeychainCommand(Arena* arena, const char* const* argv,
   return false;
 }
 
-bool RunKeychainCommand(const char* const* argv) {
+bool RunKeychainCommand(const char* const* argv, StrView input = {}) {
+  bool piped = input.Length > 0;
+  int pipefd[2] = {-1, -1};
+  if (piped) {
+    if (pipe(pipefd) != 0) return false;
+    // A shell child started meanwhile must not hold the write end open, or the
+    // tool never sees EOF; a missing tool must fail the write, not kill us.
+    fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
+    signal(SIGPIPE, SIG_IGN);
+  }
   pid_t pid = fork();
   if (pid == 0) {
-    SilenceChildStdio(-1);
+    if (piped && pipefd[0] != STDIN_FILENO) {
+      dup2(pipefd[0], STDIN_FILENO);
+      close(pipefd[0]);
+    }
+    SilenceChildStdio(piped ? STDIN_FILENO : -1);
     execvp(argv[0], (char* const*)argv);
     _exit(127);
+  }
+  if (piped) {
+    close(pipefd[0]);
+    while (pid > 0 && input.Length) {
+      ssize_t n = write(pipefd[1], input.Data, input.Length);
+      if (n > 0) {
+        input.Data += n;
+        input.Length -= (u32)n;
+      } else if (n == 0 || errno != EINTR) {
+        break;
+      }
+    }
+    close(pipefd[1]);
   }
   if (pid < 0) return false;
   int status = 0;
   return WaitForChild(pid, &status) && WIFEXITED(status) &&
-         WEXITSTATUS(status) == 0;
+         WEXITSTATUS(status) == 0 && !input.Length;
 }
 #endif
 
+void AppendSecurityQuoted(StrBuf* out, StrView value) {
+  StrBuf_AppendChar(out, '"');
+  for (u32 i = 0; i < value.Length; i++) {
+    if (value.Data[i] == '"' || value.Data[i] == '\\') StrBuf_AppendChar(out, '\\');
+    StrBuf_AppendChar(out, value.Data[i]);
+  }
+  StrBuf_AppendChar(out, '"');
+}
+
+}
+
+StrView AuthStore_SecurityAddCommand(Arena* arena, StrView name, StrView secret) {
+  // `security -i` splits longer lines into two commands, storing a cut-off secret.
+  constexpr u32 MAX_LINE = 4095;
+  for (u32 i = 0; i < name.Length; i++)
+    if ((u8)name.Data[i] < 0x20) return {};
+  // `security find-generic-password -w` prints any other secret as hex.
+  for (u32 i = 0; i < secret.Length; i++)
+    if ((u8)secret.Data[i] < 0x20 || (u8)secret.Data[i] > 0x7e) return {};
+  StrBuf line = StrBuf_Make(arena, MAX_LINE + 1);
+  StrBuf_AppendCStr(&line, "add-generic-password -U -s clippi -a ");
+  AppendSecurityQuoted(&line, name);
+  StrBuf_AppendCStr(&line, " -w ");
+  AppendSecurityQuoted(&line, secret);
+  StrBuf_AppendChar(&line, '\n');
+  return line.Length <= MAX_LINE ? StrBuf_View(&line) : StrView{};
 }
 
 bool AuthStore_ReadKeychain(Arena* arena, StrView fallbackAuthPath, StrView name,
@@ -490,50 +543,21 @@ bool AuthStore_WriteKeychain(Arena* arena, StrView fallbackAuthPath, StrView nam
     if (CredWriteW(&cred, 0)) return true;
   }
 #elif defined(__APPLE__)
-  const char* acct = StrView_DupCStr(arena, name);
-  const char* val = StrView_DupCStr(arena, secret);
-  const char* argv[] = {"security", "add-generic-password", "-U", "-s",
-                        "clippi", "-a", acct, "-w", val, nullptr};
-  if (RunKeychainCommand(argv)) return true;
+  StrView command = AuthStore_SecurityAddCommand(arena, name, secret);
+  const char* argv[] = {"security", "-i", nullptr};
+  if (!command.Length || RunKeychainCommand(argv, command)) {
+    StrView stored = {};
+    if (command.Length && AuthStore_ReadKeychain(arena, StrView{}, name, &stored) &&
+        StrView_Eq(stored, secret))
+      return true;
+    // Reads prefer the keychain, so an old item would hide the fallback copy.
+    AuthStore_DeleteKeychain(arena, StrView{}, name);
+  }
 #elif defined(__linux__)
   const char* acct = StrView_DupCStr(arena, name);
-  int pipefd[2];
-  if (pipe(pipefd) == 0) {
-    pid_t pid = fork();
-    if (pid == 0) {
-      close(pipefd[1]);
-      if (pipefd[0] != STDIN_FILENO) {
-        dup2(pipefd[0], STDIN_FILENO);
-        close(pipefd[0]);
-      }
-      SilenceChildStdio(STDIN_FILENO);
-      execlp("secret-tool", "secret-tool", "store", "--label", "clippi",
-             "service", "clippi", "account", acct, (char*)nullptr);
-      _exit(127);
-    }
-    close(pipefd[0]);
-    if (pid > 0) {
-      u32 written = 0;
-      while (written < secret.Length) {
-        ssize_t n =
-            write(pipefd[1], secret.Data + written, secret.Length - written);
-        if (n > 0) {
-          written += (u32)n;
-        } else if (n < 0 && errno == EINTR) {
-          continue;
-        } else {
-          break;
-        }
-      }
-      close(pipefd[1]);
-      int status = 0;
-      if (WaitForChild(pid, &status) && WIFEXITED(status) &&
-          WEXITSTATUS(status) == 0)
-        return true;
-    } else {
-      close(pipefd[1]);
-    }
-  }
+  const char* argv[] = {"secret-tool", "store", "--label", "clippi", "service",
+                        "clippi", "account", acct, nullptr};
+  if (RunKeychainCommand(argv, secret)) return true;
 #endif
 
   if (fallbackAuthPath.Length) {
